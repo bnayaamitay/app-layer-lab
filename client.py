@@ -71,11 +71,14 @@ def recv_line(sock: socket.socket, buf: bytes) -> Tuple[Optional[bytes], bytes]:
     Same contract as server.recv_line():
     return (one complete message without the trailing b"\\n", leftover bytes),
     or (None, leftover) if the peer closed the connection first.
-
-    TODO 1: implement (you may share the code with the server/proxy in a
-    module of your own - just make sure everything you submit is in the ZIP).
     """
-    raise NotImplementedError("TODO 1: implement framing in recv_line()")
+    while b"\n" not in buf:
+        chunk = sock.recv(4096)
+        if not chunk:
+            return None, buf
+        buf += chunk
+    line, leftover = buf.split(b"\n", 1)
+    return line, leftover
 
 
 # ======================================================================
@@ -97,23 +100,36 @@ class Connection:
         """
         Send `payload` as ONE framed message and return the ONE response dict.
         Return None if the connection was closed before a response arrived.
-
-        TODO 2:
-            * serialise + frame the message (same framing as send_json in server.py)
-            * sendall() it
-            * recv_line() the answer, remember to keep self.buf updated
-            * json.loads() the answer (what if the server sent garbage?)
-            * socket.timeout -> decide what to tell the user
         """
-        raise NotImplementedError("TODO 2: implement Connection.request()")
+        data = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+        try:
+            self.sock.sendall(data)
+            line, self.buf = recv_line(self.sock, self.buf)
+        except socket.timeout:
+            return {"ok": False, "error": "Request timed out waiting for server response"}
+        except OSError as e:
+            return {"ok": False, "error": f"Network error: {e}"}
+
+        if line is None:
+            return None
+
+        try:
+            return json.loads(line.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as e:
+            return {"ok": False, "error": f"Invalid JSON response from server: {e}"}
 
     def close(self) -> None:
         """
-        TODO 3: close cleanly. After this, the server's recv() must return b""
-        (it sees your FIN) so it can finish its loop. Look at socket.shutdown()
-        in addition to close(), and make sure closing twice does not crash.
+        Close cleanly so the server sees FIN (recv returns b""). Safe to call twice.
         """
-        raise NotImplementedError("TODO 3: implement Connection.close()")
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            self.sock.close()
+        except OSError:
+            pass
 
     # Allow `with Connection(...) as c:`
     def __enter__(self) -> "Connection":
@@ -145,17 +161,73 @@ MENU = """
 
 def interactive_loop(conn: Connection) -> None:
     """
-    TODO 4: implement the menu.
-        * read a choice, build the matching request with the builders above
-        * for 1) show PRESET_EXPRESSIONS numbered and let the user pick one
-        * send it over `conn` (the SAME connection every time) and print_response()
-        * loop until the user chooses q - then return so main() can close cleanly
-        * do not crash on empty input, a bad menu choice or Ctrl+C / Ctrl+D
-        * if request() returns None the other side closed the connection:
-          tell the user and stop (or reconnect - your choice, document it)
+    Interactive menu sending multiple requests over the same persistent connection.
     """
     use_cache = True
-    raise NotImplementedError("TODO 4: implement interactive_loop()")
+    while True:
+        try:
+            choice = input(MENU.format(cache=use_cache)).strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print("\nExiting.")
+            return
+
+        if not choice:
+            continue
+
+        if choice == "q":
+            return
+
+        if choice == "4":
+            use_cache = not use_cache
+            print(f"Cache option set to: {use_cache}")
+            continue
+
+        payload: Optional[Dict[str, Any]] = None
+
+        if choice == "1":
+            for i, expr in enumerate(PRESET_EXPRESSIONS, start=1):
+                print(f"  {i}) {expr}")
+            try:
+                pick = input("Pick a preset number: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print("\nExiting.")
+                return
+            if not pick.isdigit() or not (1 <= int(pick) <= len(PRESET_EXPRESSIONS)):
+                print("Invalid preset choice.")
+                continue
+            payload = build_calc_request(PRESET_EXPRESSIONS[int(pick) - 1], use_cache)
+
+        elif choice == "2":
+            try:
+                expr = input("Expression: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print("\nExiting.")
+                return
+            if not expr:
+                print("Empty expression.")
+                continue
+            payload = build_calc_request(expr, use_cache)
+
+        elif choice == "3":
+            try:
+                prompt = input("GPT prompt: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print("\nExiting.")
+                return
+            if not prompt:
+                print("Empty prompt.")
+                continue
+            payload = build_gpt_request(prompt, use_cache)
+
+        else:
+            print(f"Unknown option: {choice!r}")
+            continue
+
+        resp = conn.request(payload)
+        print_response(resp)
+        if resp is None:
+            print("Server closed the connection. Exiting.")
+            return
 
 
 # ======================================================================

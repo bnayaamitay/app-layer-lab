@@ -269,49 +269,41 @@ def recv_line(conn: socket.socket, buf: bytes) -> Tuple[Optional[bytes], bytes]:
                    message arrived.
         leftover - bytes already received that belong to the NEXT message(s).
                    The caller must pass them back in as `buf` on the next call.
-
-    Why: TCP is a byte stream. One recv() may return half a message, exactly
-    one message, or one-and-a-half messages (try sending two requests quickly
-    and look at the capture). Never assume one send() == one recv().
-
-    TODO 1: implement.
-        * loop: if buf already contains b"\\n" -> split and return
-        * otherwise recv() more; b"" means the peer closed the connection
-        * think: what should happen when the peer closes while buf is NOT
-          empty (disconnect in the middle of a message)?
     """
-    raise NotImplementedError("TODO 1: implement framing in recv_line()")
+    while b"\n" not in buf:
+        chunk = conn.recv(4096)
+        if not chunk:
+            return None, buf
+        buf += chunk
+    line, leftover = buf.split(b"\n", 1)
+    return line, leftover
 
 
 def handle_client(conn: socket.socket, addr, cache: LRUCache) -> None:
     """
     Serve ONE client for the whole lifetime of its connection.
-
-    TODO 2: make this loop persistent and robust. Requirements:
-        * keep serving requests on the same socket until the client
-          disconnects (recv_line returns None) - do NOT close after one request
-        * malformed JSON  -> send a well-formed error response
-                             (decide: keep the connection open or close it?)
-        * unknown mode / bad expression -> handle_request() already returns an
-                             error dict, just send it
-        * disconnect in the middle of a message / socket errors -> never crash
-                             the thread, log something useful, clean up
-        * every request that reaches the server gets EXACTLY one response
     """
     print(f"[server] + connection from {addr}")
     buf = b""
     with conn:
-        while True:
-            line, buf = recv_line(conn, buf)
-            if line is None:
-                break  # client closed the connection
+        try:
+            while True:
+                line, buf = recv_line(conn, buf)
+                if line is None:
+                    if buf:
+                        print(f"[server] ! {addr} disconnected mid-message ({len(buf)} trailing bytes)")
+                    break  # client closed the connection
 
-            # TODO 2: json.loads() raises json.JSONDecodeError / UnicodeDecodeError
-            # on bad input. Catch it and reply with make_error(...).
-            msg = json.loads(line.decode("utf-8"))
+                try:
+                    msg = json.loads(line.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as e:
+                    send_json(conn, make_error(f"Malformed JSON: {e}"))
+                    continue
 
-            resp = handle_request(msg, cache)
-            send_json(conn, resp)
+                resp = handle_request(msg, cache)
+                send_json(conn, resp)
+        except OSError as e:
+            print(f"[server] ! socket error with {addr}: {e}")
     print(f"[server] - connection from {addr} closed")
 
 
