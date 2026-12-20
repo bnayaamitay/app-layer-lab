@@ -34,6 +34,7 @@ def fake_gemini(monkeypatch):
     models = FakeModels(text="answer from gemini")
     monkeypatch.setenv("GEMINI_API_KEY", "dummy-key")
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.setattr(server, "_gemini_client", None)  # drop a client cached by another test
     monkeypatch.setattr(server, "_make_gemini_client",
                         lambda key: SimpleNamespace(models=models))
     return models
@@ -85,6 +86,35 @@ def test_api_failure_is_not_cached(fake_gemini):
     fake_gemini.error = None
     resp = server.handle_request(req, cache)
     assert resp["ok"] is True and resp["meta"]["from_cache"] is False
+
+
+def test_client_is_kept_alive_during_the_call(monkeypatch):
+    """google-genai closes its HTTP connection when the Client object is
+    garbage-collected. `make_client().models.generate_content(...)` drops the
+    Client right after `.models`, so the real call failed with
+    "client has been closed". This fake behaves the same way."""
+    import gc
+
+    class ClosingClient:
+        def __init__(self):
+            self.closed = [False]
+            closed = self.closed
+
+            class Models:
+                def generate_content(self, *, model, contents, config=None):
+                    gc.collect()
+                    if closed[0]:
+                        raise RuntimeError("Cannot send a request, as the client has been closed.")
+                    return SimpleNamespace(text="ok")
+            self.models = Models()
+
+        def __del__(self):
+            self.closed[0] = True
+
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy-key")
+    monkeypatch.setattr(server, "_gemini_client", None, raising=False)
+    monkeypatch.setattr(server, "_make_gemini_client", lambda key: ClosingClient())
+    assert gpt()["result"] == "ok"
 
 
 def test_empty_answer_from_model_is_an_error(fake_gemini):

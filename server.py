@@ -239,7 +239,7 @@ try:
 except ImportError:
     pass
 
-DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"  # override with GEMINI_MODEL in .env
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"  # override with GEMINI_MODEL in .env
 GEMINI_TIMEOUT_MS = 25_000  # below the proxy's 30 s and the client's 35 s
 
 
@@ -253,6 +253,25 @@ def _make_gemini_client(api_key: str):
     from google.genai import types
     return genai.Client(api_key=api_key,
                         http_options=types.HttpOptions(timeout=GEMINI_TIMEOUT_MS))
+
+
+# ONE client for the whole server, shared by all client threads.
+# It must stay referenced: google-genai closes its HTTP connection when the
+# Client object is garbage-collected, so a temporary
+# `_make_gemini_client(key).models.generate_content(...)` failed with
+# "client has been closed". Reusing it also saves a new HTTPS handshake per request.
+_gemini_client = None
+_gemini_client_key = None
+_gemini_lock = threading.Lock()
+
+
+def _get_gemini_client(api_key: str):
+    global _gemini_client, _gemini_client_key
+    with _gemini_lock:
+        if _gemini_client is None or _gemini_client_key != api_key:
+            _gemini_client = _make_gemini_client(api_key)
+            _gemini_client_key = api_key
+        return _gemini_client
 
 
 def call_gpt(prompt: str) -> str:
@@ -276,7 +295,7 @@ def call_gpt(prompt: str) -> str:
 
     model = os.environ.get("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL
     try:
-        response = _make_gemini_client(api_key).models.generate_content(
+        response = _get_gemini_client(api_key).models.generate_content(
             model=model, contents=prompt)
     except Exception as e:  # network, bad key, quota, unknown model, SDK missing ...
         raise GPTError(f"{type(e).__name__}: {e}") from e
