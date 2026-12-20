@@ -91,8 +91,10 @@ class Connection:
     then close it - that is what "persistent connection" means.
     """
 
-    def __init__(self, host: str, port: int, timeout: float = 10.0):
-        # A real GPT call can take several seconds - do not make the timeout too small.
+    def __init__(self, host: str, port: int, timeout: float = 35.0):
+        # A real Gemini call can take many seconds. The chain of timeouts is
+        # Gemini 25 s < proxy->server 30 s < client 35 s, so the client always
+        # gets the error from the component closest to the problem.
         self.sock = socket.create_connection((host, port), timeout=timeout)
         self.buf = b""
 

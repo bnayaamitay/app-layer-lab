@@ -1,6 +1,7 @@
-# Optional: only needed if you enable real GPT calls in server.call_gpt()
+# Optional: only needed for real Gemini calls in server.call_gpt().
+# Without them the server still runs and answers gpt requests with a stub.
 python-dotenv>=1.0.1
-openai>=1.0.0
+google-genai>=1.0.0
 
-# Optional: for running tests/test_smoke.py with `python -m pytest tests/`
+# Optional: for running the tests with `python -m pytest tests/`
 pytest>=8.0

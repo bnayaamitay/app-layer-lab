@@ -36,6 +36,7 @@ import collections
 import json
 import math
 import operator
+import os
 import socket
 import threading
 import time
@@ -230,16 +231,77 @@ def safe_eval_expr(expr: str):
 # ======================================================================
 # GPT component (GIVEN stub, optional real implementation)
 # ======================================================================
+# The key lives in .env next to this file (ignored by git, never in the ZIP).
+# python-dotenv is optional: without it the server still runs on the stub.
+try:
+    from dotenv import load_dotenv
+    load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
+except ImportError:
+    pass
+
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"  # override with GEMINI_MODEL in .env
+GEMINI_TIMEOUT_MS = 25_000  # below the proxy's 30 s and the client's 35 s
+
+
+class GPTError(Exception):
+    """The model was called but did not give a usable answer."""
+
+
+def _make_gemini_client(api_key: str):
+    """Build the Gemini client. A separate function so tests can replace it."""
+    from google import genai
+    from google.genai import types
+    return genai.Client(api_key=api_key,
+                        http_options=types.HttpOptions(timeout=GEMINI_TIMEOUT_MS))
+
+
+# ONE client for the whole server, shared by all client threads.
+# It must stay referenced: google-genai closes its HTTP connection when the
+# Client object is garbage-collected, so a temporary
+# `_make_gemini_client(key).models.generate_content(...)` failed with
+# "client has been closed". Reusing it also saves a new HTTPS handshake per request.
+_gemini_client = None
+_gemini_client_key = None
+_gemini_lock = threading.Lock()
+
+
+def _get_gemini_client(api_key: str):
+    global _gemini_client, _gemini_client_key
+    with _gemini_lock:
+        if _gemini_client is None or _gemini_client_key != api_key:
+            _gemini_client = _make_gemini_client(api_key)
+            _gemini_client_key = api_key
+        return _gemini_client
+
+
 def call_gpt(prompt: str) -> str:
     """
-    Default fallback so the whole system runs WITHOUT an API key.
+    Answer `prompt` with Google Gemini, or with a stub when there is no key.
 
-    TODO 5 (optional): replace the body with a real call to a model of your
-    choice. Load the key from .env (python-dotenv) - never hard-code it and
-    never put .env in the ZIP. Keep the stub as a fallback when no key is set,
-    and never send personal data to an external service.
+        GEMINI_API_KEY missing or empty -> stub answer, so the whole system
+                                           runs without any key.
+        key set                         -> real call to Gemini.
+        the call fails / empty answer   -> GPTError, which handle_request turns
+                                           into an error response. An error is
+                                           not cached, so the next try calls the
+                                           model again (a stub answer marked
+                                           ok=true WOULD be cached).
+
+    Only the prompt the user typed is sent - no personal data.
     """
-    return f"[GPT-STUB] Received a prompt of {len(prompt)} characters."
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return f"[GPT-STUB] Received a prompt of {len(prompt)} characters."
+
+    model = os.environ.get("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL
+    try:
+        response = _get_gemini_client(api_key).models.generate_content(
+            model=model, contents=prompt)
+    except Exception as e:  # network, bad key, quota, unknown model, SDK missing ...
+        raise GPTError(f"{type(e).__name__}: {e}") from e
+    if not response.text:
+        raise GPTError("the model returned an empty answer")
+    return response.text
 
 
 # ======================================================================
@@ -295,6 +357,8 @@ def handle_request(msg: Dict[str, Any], cache: LRUCache) -> Dict[str, Any]:
             return make_error(f"Bad request: unknown mode {mode!r}")
     except NotImplementedError as e:
         return make_error(f"Not implemented: {e}")
+    except GPTError as e:
+        return make_error(f"GPT error: {e}")
     except (SyntaxError, ValueError, ZeroDivisionError, OverflowError, TypeError,
             RecursionError, MemoryError) as e:
         return make_error(f"Bad expression: {e}")
