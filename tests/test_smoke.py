@@ -67,14 +67,13 @@ def test_persistent_connection_and_server_cache():
 
 
 def test_boolean_expression():
-    """Needs server TODO 3 + TODO 4. Adjust the assertion if your protocol.md
-    represents booleans differently (and say so in protocol.md)."""
+    """Booleans travel as JSON true / false (see protocol.md), over a real socket."""
     _start_system_once()
     with client.Connection(HOST, SERVER_PORT) as c:
         r = c.request(client.build_calc_request("1 < 2 and not (3 > 4)"))
         f = c.request(client.build_calc_request("1 < 2 < 1"))
-    assert r["ok"] is True and r["result"] in (True, 1, 1.0)
-    assert f["ok"] is True and f["result"] in (False, 0, 0.0)
+    assert r["ok"] is True and r["result"] is True
+    assert f["ok"] is True and f["result"] is False
 
 
 def test_gpt_stub():
