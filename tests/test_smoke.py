@@ -110,17 +110,20 @@ def test_malformed_json_does_not_kill_the_server():
 
 # ----------------------------------------------------------------- proxy ----
 def test_proxy_forwards_and_caches():
-    """Same request twice through the proxy: both answers must be correct.
-    Extend this with an assertion on YOUR hit marker (meta field / counters)
-    once you have decided how a proxy hit is visible to the client."""
+    """Same request twice through the proxy, real server behind it.
+    A proxy hit is marked with meta.served_by == "proxy" (see protocol.md).
+    More proxy tests (server down, LRU, options.cache=false): tests/test_proxy.py"""
     _start_system_once()
     with client.Connection(HOST, PROXY_PORT) as c:
         r1 = c.request(client.build_calc_request("sqrt(16)"))
         r2 = c.request(client.build_calc_request("sqrt(16)"))
         r3 = c.request(client.build_calc_request("sqrt(25)"))
     assert r1["ok"] and abs(r1["result"] - 4) < 1e-9
+    assert r1["meta"]["served_by"] == "server"
     assert r2["ok"] and abs(r2["result"] - 4) < 1e-9
+    assert r2["meta"]["served_by"] == "proxy" and r2["meta"]["from_cache"] is True
     assert r3["ok"] and abs(r3["result"] - 5) < 1e-9
+    assert r3["meta"]["served_by"] == "server"
 
 
 if __name__ == "__main__":

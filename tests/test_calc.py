@@ -108,6 +108,17 @@ def test_bad_or_dangerous_expression_gives_error_response(expr):
     assert resp["ok"] is False and resp["error"]
 
 
+@pytest.mark.parametrize("msg", [
+    {"mode": "calc", "data": "1+2"},
+    {"mode": "calc", "data": [1, 2]},
+    {"mode": "calc", "data": {"expr": "1"}, "options": "yes"},
+    {"mode": "gpt", "data": {"prompt": "hi"}, "options": [True]},
+])
+def test_data_or_options_that_are_not_objects_give_error_not_crash(msg):
+    resp = server.handle_request(msg, server.LRUCache(8))
+    assert resp["ok"] is False and resp["error"]
+
+
 def test_boolean_result_travels_as_json_true_false():
     resp = calc("1 < 2")
     assert resp["ok"] is True and resp["result"] is True
