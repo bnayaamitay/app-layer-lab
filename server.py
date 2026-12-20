@@ -21,8 +21,8 @@ What is GIVEN (you may keep, change or rewrite it - just keep the requirements):
 What YOU must complete (search the file for "TODO"):
     TODO 1  recv_line()      framing: read ONE complete message from the byte stream.
     TODO 2  handle_client()  persistent connection + error handling.
-    TODO 3  _eval_node()     comparisons (< <= == != > >=) and and / or / not.
-    TODO 4  safe_eval_expr() decide how a boolean result is returned (document it!).
+    DONE 3  _eval_node()     comparisons (< <= == != > >=) and and / or / not.
+    DONE 4  safe_eval_expr() booleans as JSON true/false, ints stay ints, size limits.
     TODO 5  (optional) call_gpt() - talk to a real model. Key goes in .env, NEVER in git/ZIP.
 
 Enabling real GPT calls (optional):
@@ -97,15 +97,44 @@ _ALLOWED_OPS = {
     ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
     ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod,
     ast.Pow: operator.pow, ast.USub: operator.neg, ast.UAdd: operator.pos,
-    # TODO 3: `not x` is ast.UnaryOp(op=ast.Not(), operand=x). Where does it belong?
+    # `not x` always yields a real bool (True / False), like the comparisons.
+    ast.Not: lambda x: not x,
 }
 
-# TODO 3: comparison operators. The AST classes are ast.Lt, ast.LtE, ast.Eq,
-# ast.NotEq, ast.Gt, ast.GtE and the matching functions live in `operator`
-# (operator.lt, operator.le, ...). Fill this dict in.
+# Comparison operators. Anything else that Python can parse inside a Compare
+# node (`in`, `not in`, `is`, `is not`) is rejected as an illegal expression.
 _ALLOWED_CMP_OPS: Dict[type, Any] = {
-    # ast.Lt: operator.lt,
+    ast.Lt: operator.lt, ast.LtE: operator.le,
+    ast.Eq: operator.eq, ast.NotEq: operator.ne,
+    ast.Gt: operator.gt, ast.GtE: operator.ge,
 }
+
+# Limits that keep one request from freezing or crashing the server.
+MAX_EXPR_LEN = 1000      # characters; longer expressions are refused before parsing
+MAX_INT_BITS = 10_000    # about 3000 decimal digits; bigger integers are refused
+
+
+def _check_int_size(value: Any) -> Any:
+    """Refuse integers too big to compute quickly or to send as JSON."""
+    if isinstance(value, int) and value.bit_length() > MAX_INT_BITS:
+        raise ValueError("result is too large")
+    return value
+
+
+def _safe_pow(base: Any, exp: Any) -> Any:
+    """
+    `**` that refuses huge integer powers BEFORE computing them.
+    Without this, `9**9**9` keeps the CPU busy for a very long time and the
+    whole server stops answering. We estimate the size of the result from
+    bit_length(base) * exp, which is cheap.
+    """
+    if isinstance(base, int) and isinstance(exp, int) and exp > 0 and abs(base) > 1:
+        if base.bit_length() * exp > MAX_INT_BITS:
+            raise ValueError("result is too large")
+    return operator.pow(base, exp)
+
+
+_ALLOWED_OPS[ast.Pow] = _safe_pow
 
 
 def _eval_node(node: ast.AST) -> Any:
@@ -114,8 +143,9 @@ def _eval_node(node: ast.AST) -> Any:
     if isinstance(node, ast.Constant):
         if isinstance(node.value, (int, float)):
             return node.value
-        # Note: bool is a subclass of int, so `True` / `False` literals pass the
-        # check above. Decide whether you want that and document it.
+        # bool is a subclass of int, so `True` / `False` literals pass the check
+        # above. We allow them on purpose: `not True` or `True and 1 < 2` are
+        # reasonable logical expressions.
         raise ValueError("illegal constant type")
 
     # --- named constants (pi, e) ---------------------------------------
@@ -125,11 +155,14 @@ def _eval_node(node: ast.AST) -> Any:
         raise ValueError(f"unknown symbol {node.id!r}")
 
     # --- unary / binary arithmetic -------------------------------------
+    # Every integer result is size-checked, so a chain like
+    # `10**3000 * 10**3000` is stopped before it grows any further.
     if isinstance(node, ast.UnaryOp) and type(node.op) in _ALLOWED_OPS:
-        return _ALLOWED_OPS[type(node.op)](_eval_node(node.operand))
+        return _check_int_size(_ALLOWED_OPS[type(node.op)](_eval_node(node.operand)))
 
     if isinstance(node, ast.BinOp) and type(node.op) in _ALLOWED_OPS:
-        return _ALLOWED_OPS[type(node.op)](_eval_node(node.left), _eval_node(node.right))
+        return _check_int_size(
+            _ALLOWED_OPS[type(node.op)](_eval_node(node.left), _eval_node(node.right)))
 
     # --- function calls -------------------------------------------------
     if isinstance(node, ast.Call):
@@ -138,21 +171,32 @@ def _eval_node(node: ast.AST) -> Any:
         args = [_eval_node(a) for a in node.args]
         return _ALLOWED_FUNCS[node.func.id](*args)
 
-    # --- TODO 3: comparisons --------------------------------------------
-    # `1 < 2` is parsed into ast.Compare(left=1, ops=[Lt()], comparators=[2]).
-    # Python allows CHAINED comparisons: `1 < 2 < 3` is ONE Compare node with
-    # ops=[Lt(), Lt()] and comparators=[2, 3], meaning (1 < 2) and (2 < 3).
-    # Use _ALLOWED_CMP_OPS. Reject operators that are not in the dict.
+    # --- comparisons ----------------------------------------------------
+    # `1 < 2 < 3` is ONE Compare node: left=1, ops=[Lt, Lt], comparators=[2, 3].
+    # It means (1 < 2) and (2 < 3). Like Python, we stop at the first pair
+    # that is false, and every operand is evaluated at most once.
     if isinstance(node, ast.Compare):
-        raise NotImplementedError("TODO 3: comparisons are not supported yet")
+        left = _eval_node(node.left)
+        for op, right_node in zip(node.ops, node.comparators):
+            if type(op) not in _ALLOWED_CMP_OPS:
+                raise ValueError("illegal comparison operator")
+            right = _eval_node(right_node)
+            if not _ALLOWED_CMP_OPS[type(op)](left, right):
+                return False
+            left = right
+        return True
 
-    # --- TODO 3: and / or -----------------------------------------------
-    # `a and b and c` is ONE ast.BoolOp(op=ast.And(), values=[a, b, c]).
-    # `a or b` is ast.BoolOp(op=ast.Or(), values=[a, b]).
-    # Decide (and document in protocol.md) whether you short-circuit like
-    # Python does, and what `1 and 2` should evaluate to.
+    # --- and / or --------------------------------------------------------
+    # `a and b and c` is ONE BoolOp node with values=[a, b, c].
+    # Protocol decision (see protocol.md): short-circuit like Python, but the
+    # result is always a bool. Python's `1 and 2` gives 2; ours gives True.
+    # Short-circuit means `0 and 1/0` is False and never divides by zero.
     if isinstance(node, ast.BoolOp):
-        raise NotImplementedError("TODO 3: and / or are not supported yet")
+        if isinstance(node.op, ast.And):
+            return all(bool(_eval_node(v)) for v in node.values)
+        if isinstance(node.op, ast.Or):
+            return any(bool(_eval_node(v)) for v in node.values)
+        raise ValueError("illegal boolean operator")
 
     raise ValueError("illegal expression")
 
@@ -164,16 +208,23 @@ def safe_eval_expr(expr: str):
     Raises SyntaxError (cannot parse) or ValueError (parsed, but not allowed)
     - both are turned into an error response by handle_request().
 
-    TODO 4: the code below forces every result to float, so
-    `1 < 2` would come back as 1.0. Decide how a boolean result travels in
-    your protocol (JSON true/false? 1/0? a string?) and make sure calc
-    results of BOTH kinds are returned consistently. Document the choice.
+    Result types (documented in protocol.md):
+        bool   comparisons, and / or / not  -> JSON true / false
+        int    integer arithmetic (1+2*3)    -> JSON 7, not 7.0
+        float  anything else (7/2, sqrt(16)) -> JSON 3.5, 4.0
 
-    Edge cases worth a thought (the spec cannot list them all): very long
-    expressions, `9**9**9`, division by zero, sqrt(-1), empty string ...
+    Edge cases: expressions over MAX_EXPR_LEN characters, integers over
+    MAX_INT_BITS bits (e.g. 9**9**9) and inf / NaN results raise ValueError.
+    inf / NaN must be refused because json.dumps would write `Infinity` /
+    `NaN`, which is not valid JSON and the client could not parse it.
     """
+    if len(expr) > MAX_EXPR_LEN:
+        raise ValueError(f"expression is longer than {MAX_EXPR_LEN} characters")
     tree = ast.parse(expr, mode="eval")
-    return float(_eval_node(tree.body))
+    result = _eval_node(tree.body)
+    if isinstance(result, float) and not math.isfinite(result):
+        raise ValueError("result is not a finite number")
+    return result
 
 
 # ======================================================================
@@ -238,7 +289,8 @@ def handle_request(msg: Dict[str, Any], cache: LRUCache) -> Dict[str, Any]:
             return make_error(f"Bad request: unknown mode {mode!r}")
     except NotImplementedError as e:
         return make_error(f"Not implemented: {e}")
-    except (SyntaxError, ValueError, ZeroDivisionError, OverflowError, TypeError) as e:
+    except (SyntaxError, ValueError, ZeroDivisionError, OverflowError, TypeError,
+            RecursionError, MemoryError) as e:
         return make_error(f"Bad expression: {e}")
 
     took = int((time.time() - started) * 1000)
