@@ -261,6 +261,12 @@ def handle_request(msg: Dict[str, Any], cache: LRUCache) -> Dict[str, Any]:
     mode = msg.get("mode")
     data = msg.get("data") or {}
     options = msg.get("options") or {}
+    # Without these checks a string or list here crashed the client thread:
+    # the client got no answer at all and its connection was dropped.
+    if not isinstance(data, dict):
+        return make_error("Bad request: 'data' must be a JSON object")
+    if not isinstance(options, dict):
+        return make_error("Bad request: 'options' must be a JSON object")
     use_cache = bool(options.get("cache", True))
 
     started = time.time()
