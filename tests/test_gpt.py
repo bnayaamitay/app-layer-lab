@@ -1,0 +1,93 @@
+# tests/test_gpt.py
+"""
+Tests for the GPT component (server.call_gpt) without a real API key and
+without network: the Gemini client is replaced by a small fake.
+
+Run (from the project root):
+    python -m pytest tests/
+"""
+import os
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+import server  # noqa: E402
+
+
+class FakeModels:
+    def __init__(self, text=None, error=None):
+        self.text, self.error, self.calls = text, error, []
+
+    def generate_content(self, *, model, contents, config=None):
+        self.calls.append({"model": model, "contents": contents})
+        if self.error:
+            raise self.error
+        return SimpleNamespace(text=self.text)
+
+
+@pytest.fixture
+def fake_gemini(monkeypatch):
+    """Install a fake Gemini client and a dummy key; return its FakeModels."""
+    models = FakeModels(text="answer from gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy-key")
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.setattr(server, "_make_gemini_client",
+                        lambda key: SimpleNamespace(models=models))
+    return models
+
+
+def gpt(prompt="hello"):
+    return server.handle_request(
+        {"mode": "gpt", "data": {"prompt": prompt}, "options": {"cache": False}},
+        server.LRUCache(8))
+
+
+def test_without_key_the_stub_answers(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    resp = gpt("abc")
+    assert resp["ok"] is True and resp["result"].startswith("[GPT-STUB]")
+
+
+def test_empty_key_counts_as_no_key(monkeypatch):
+    # The .env file ships with an empty GEMINI_API_KEY= line.
+    monkeypatch.setenv("GEMINI_API_KEY", "  ")
+    assert gpt()["result"].startswith("[GPT-STUB]")
+
+
+def test_with_key_the_prompt_goes_to_gemini(fake_gemini):
+    resp = gpt("כתוב תקציר קצר על רשת מחשבים")
+    assert resp["ok"] is True and resp["result"] == "answer from gemini"
+    assert fake_gemini.calls[0]["contents"] == "כתוב תקציר קצר על רשת מחשבים"
+    assert fake_gemini.calls[0]["model"] == server.DEFAULT_GEMINI_MODEL
+
+
+def test_model_can_be_chosen_in_env(fake_gemini, monkeypatch):
+    monkeypatch.setenv("GEMINI_MODEL", "some-other-model")
+    gpt()
+    assert fake_gemini.calls[0]["model"] == "some-other-model"
+
+
+def test_api_failure_is_an_error_response_not_a_crash(fake_gemini):
+    fake_gemini.error = RuntimeError("quota exceeded")
+    resp = gpt()
+    assert resp["ok"] is False and resp["error"].startswith("GPT error:")
+    assert "quota exceeded" in resp["error"]
+
+
+def test_api_failure_is_not_cached(fake_gemini):
+    cache = server.LRUCache(8)
+    req = {"mode": "gpt", "data": {"prompt": "hi"}, "options": {"cache": True}}
+    fake_gemini.error = RuntimeError("temporary")
+    assert server.handle_request(req, cache)["ok"] is False
+    fake_gemini.error = None
+    resp = server.handle_request(req, cache)
+    assert resp["ok"] is True and resp["meta"]["from_cache"] is False
+
+
+def test_empty_answer_from_model_is_an_error(fake_gemini):
+    fake_gemini.text = None   # e.g. the answer was blocked by a safety filter
+    resp = gpt()
+    assert resp["ok"] is False and resp["error"].startswith("GPT error:")
