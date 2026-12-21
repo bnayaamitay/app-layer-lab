@@ -102,20 +102,20 @@ def test_float_arithmetic_stays_float():
     "'a' < 'b'",        # strings are not numbers
     "1 in 2",           # comparison operator we do not support
     "1 is 1",           # comparison operator we do not support
-], ids=lambda e: e if len(e) <= 30 else e[:27] + "...")
+], ids=lambda expr: expr if len(expr) <= 30 else expr[:27] + "...")
 def test_bad_or_dangerous_expression_gives_error_response(expr):
     resp = calc(expr)
     assert resp["ok"] is False and resp["error"]
 
 
-@pytest.mark.parametrize("msg", [
+@pytest.mark.parametrize("bad_request", [
     {"mode": "calc", "data": "1+2"},
     {"mode": "calc", "data": [1, 2]},
     {"mode": "calc", "data": {"expr": "1"}, "options": "yes"},
     {"mode": "gpt", "data": {"prompt": "hi"}, "options": [True]},
 ])
-def test_data_or_options_that_are_not_objects_give_error_not_crash(msg):
-    resp = server.handle_request(msg, server.LRUCache(8))
+def test_data_or_options_that_are_not_objects_give_error_not_crash(bad_request):
+    resp = server.handle_request(bad_request, server.LRUCache(8))
     assert resp["ok"] is False and resp["error"]
 
 

@@ -48,64 +48,64 @@ def _start_system_once() -> None:
 # ---------------------------------------------------------------- server ----
 def test_calc_arithmetic_direct():
     _start_system_once()
-    with client.Connection(HOST, SERVER_PORT) as c:
-        r = c.request(client.build_calc_request("1+2*3"))
-    assert r is not None and r["ok"] is True
-    assert abs(r["result"] - 7) < 1e-9
+    with client.Connection(HOST, SERVER_PORT) as connection:
+        response = connection.request(client.build_calc_request("1+2*3"))
+    assert response is not None and response["ok"] is True
+    assert abs(response["result"] - 7) < 1e-9
 
 
 def test_persistent_connection_and_server_cache():
     """Two requests on the SAME socket; the second one must be a server cache hit."""
     _start_system_once()
-    with client.Connection(HOST, SERVER_PORT) as c:
-        r1 = c.request(client.build_calc_request("sin(0)"))
-        r2 = c.request(client.build_calc_request("sin(0)"))
-        r3 = c.request(client.build_calc_request("cos(0)"))
-    assert r1["ok"] and abs(r1["result"]) < 1e-9
-    assert r2["ok"] and r2["meta"]["from_cache"] is True
-    assert r3["ok"] and abs(r3["result"] - 1.0) < 1e-9
+    with client.Connection(HOST, SERVER_PORT) as connection:
+        first = connection.request(client.build_calc_request("sin(0)"))
+        repeated = connection.request(client.build_calc_request("sin(0)"))
+        different = connection.request(client.build_calc_request("cos(0)"))
+    assert first["ok"] and abs(first["result"]) < 1e-9
+    assert repeated["ok"] and repeated["meta"]["from_cache"] is True
+    assert different["ok"] and abs(different["result"] - 1.0) < 1e-9
 
 
 def test_boolean_expression():
     """Booleans travel as JSON true / false (see protocol.md), over a real socket."""
     _start_system_once()
-    with client.Connection(HOST, SERVER_PORT) as c:
-        r = c.request(client.build_calc_request("1 < 2 and not (3 > 4)"))
-        f = c.request(client.build_calc_request("1 < 2 < 1"))
-    assert r["ok"] is True and r["result"] is True
-    assert f["ok"] is True and f["result"] is False
+    with client.Connection(HOST, SERVER_PORT) as connection:
+        response = connection.request(client.build_calc_request("1 < 2 and not (3 > 4)"))
+        false_response = connection.request(client.build_calc_request("1 < 2 < 1"))
+    assert response["ok"] is True and response["result"] is True
+    assert false_response["ok"] is True and false_response["result"] is False
 
 
 def test_gpt_stub():
     _start_system_once()
-    with client.Connection(HOST, SERVER_PORT) as c:
-        r = c.request(client.build_gpt_request("Summarize Newton in 3 bullet points"))
-    assert r["ok"] is True and isinstance(r["result"], str) and r["result"]
+    with client.Connection(HOST, SERVER_PORT) as connection:
+        response = connection.request(client.build_gpt_request("Summarize Newton in 3 bullet points"))
+    assert response["ok"] is True and isinstance(response["result"], str) and response["result"]
 
 
 def test_bad_requests_get_error_responses():
     _start_system_once()
-    with client.Connection(HOST, SERVER_PORT) as c:
-        unknown = c.request({"mode": "banana", "data": {}})
-        bad_expr = c.request(client.build_calc_request("import os"))
-        missing = c.request({"mode": "calc", "data": {}})
-    for r in (unknown, bad_expr, missing):
-        assert r is not None and r["ok"] is False and r["error"]
+    with client.Connection(HOST, SERVER_PORT) as connection:
+        unknown = connection.request({"mode": "banana", "data": {}})
+        bad_expr = connection.request(client.build_calc_request("import os"))
+        missing = connection.request({"mode": "calc", "data": {}})
+    for response in (unknown, bad_expr, missing):
+        assert response is not None and response["ok"] is False and response["error"]
 
 
 def test_malformed_json_does_not_kill_the_server():
     """Raw bytes that are not JSON. The server must answer with an error
     (and must still accept a new, valid connection afterwards)."""
     _start_system_once()
-    with client.Connection(HOST, SERVER_PORT) as c:
-        c.sock.sendall(b"{this is not json\n")
-        line, c.buf = client.recv_line(c.sock, c.buf)
+    with client.Connection(HOST, SERVER_PORT) as connection:
+        connection.sock.sendall(b"{this is not json\n")
+        line, connection.buffer = client.recv_line(connection.sock, connection.buffer)
     assert line is not None
     assert json.loads(line)["ok"] is False
 
-    with client.Connection(HOST, SERVER_PORT) as c:
-        r = c.request(client.build_calc_request("2+2"))
-    assert r["ok"] and abs(r["result"] - 4) < 1e-9
+    with client.Connection(HOST, SERVER_PORT) as connection:
+        response = connection.request(client.build_calc_request("2+2"))
+    assert response["ok"] and abs(response["result"] - 4) < 1e-9
 
 
 # ----------------------------------------------------------------- proxy ----
@@ -114,21 +114,21 @@ def test_proxy_forwards_and_caches():
     A proxy hit is marked with meta.served_by == "proxy" (see protocol.md).
     More proxy tests (server down, LRU, options.cache=false): tests/test_proxy.py"""
     _start_system_once()
-    with client.Connection(HOST, PROXY_PORT) as c:
-        r1 = c.request(client.build_calc_request("sqrt(16)"))
-        r2 = c.request(client.build_calc_request("sqrt(16)"))
-        r3 = c.request(client.build_calc_request("sqrt(25)"))
-    assert r1["ok"] and abs(r1["result"] - 4) < 1e-9
-    assert r1["meta"]["served_by"] == "server"
-    assert r2["ok"] and abs(r2["result"] - 4) < 1e-9
-    assert r2["meta"]["served_by"] == "proxy" and r2["meta"]["from_cache"] is True
-    assert r3["ok"] and abs(r3["result"] - 5) < 1e-9
-    assert r3["meta"]["served_by"] == "server"
+    with client.Connection(HOST, PROXY_PORT) as connection:
+        first = connection.request(client.build_calc_request("sqrt(16)"))
+        repeated = connection.request(client.build_calc_request("sqrt(16)"))
+        different = connection.request(client.build_calc_request("sqrt(25)"))
+    assert first["ok"] and abs(first["result"] - 4) < 1e-9
+    assert first["meta"]["served_by"] == "server"
+    assert repeated["ok"] and abs(repeated["result"] - 4) < 1e-9
+    assert repeated["meta"]["served_by"] == "proxy" and repeated["meta"]["from_cache"] is True
+    assert different["ok"] and abs(different["result"] - 5) < 1e-9
+    assert different["meta"]["served_by"] == "server"
 
 
 if __name__ == "__main__":
-    for name, fn in list(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
+    for name, test_function in list(globals().items()):
+        if name.startswith("test_") and callable(test_function):
+            test_function()
             print(f"PASS {name}")
     print("OK")
