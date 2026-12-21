@@ -18,10 +18,14 @@ import server  # noqa: E402
 
 
 class FakeModels:
+    """Stands in for client.models of google-genai. Remembers every call and
+    answers with `text`, or raises `error` if one is set."""
+
     def __init__(self, text=None, error=None):
         self.text, self.error, self.calls = text, error, []
 
     def generate_content(self, *, model, contents, config=None):
+        """Record the call; return an object with .text, or raise self.error."""
         self.calls.append({"model": model, "contents": contents})
         if self.error:
             raise self.error
@@ -41,6 +45,7 @@ def fake_gemini(monkeypatch):
 
 
 def gpt(prompt="hello"):
+    """Send one gpt request through handle_request (no caching); return the response."""
     return server.handle_request(
         {"mode": "gpt", "data": {"prompt": prompt}, "options": {"cache": False}},
         server.LRUCache(8))
@@ -96,6 +101,9 @@ def test_client_is_kept_alive_during_the_call(monkeypatch):
     import gc
 
     class ClosingClient:
+        """A fake client whose models stop working once the client object is
+        garbage-collected, like the real google-genai Client."""
+
         def __init__(self):
             self.closed = [False]
             closed = self.closed

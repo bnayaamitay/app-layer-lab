@@ -27,6 +27,7 @@ HOST = "127.0.0.1"
 
 # ---------------------------------------------------------------- helpers ---
 def free_port() -> int:
+    """Return a TCP port that nothing is listening on right now."""
     with socket.socket() as s:
         s.bind((HOST, 0))
         return s.getsockname()[1]
@@ -47,6 +48,7 @@ class FakeServer:
         threading.Thread(target=self._accept_loop, daemon=True).start()
 
     def _accept_loop(self):
+        """Accept connections and serve each one in its own thread."""
         while True:
             try:
                 conn, _ = self._srv.accept()
@@ -56,6 +58,7 @@ class FakeServer:
             threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
 
     def _serve(self, conn):
+        """Answer every request on one connection until it closes."""
         buf = b""
         try:
             while True:
@@ -86,6 +89,7 @@ class FakeServer:
 
 
 def start_proxy(server_port: int, cache_size: int = 16) -> int:
+    """Start a real proxy in front of `server_port`; return the port it listens on."""
     port = free_port()
     threading.Thread(target=proxy.serve, args=(HOST, port, HOST, server_port, cache_size),
                      daemon=True).start()
