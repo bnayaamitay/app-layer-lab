@@ -52,38 +52,38 @@ SERVER_TIMEOUT = 30.0
 # ======================================================================
 # Framing and small helpers
 # ======================================================================
-def recv_line(sock: socket.socket, buf: bytes) -> Tuple[Optional[bytes], bytes]:
+def recv_line(sock: socket.socket, buffer: bytes) -> Tuple[Optional[bytes], bytes]:
     """
     Read ONE complete message (one line) from the socket.
     Same contract as server.recv_line().
 
     Args:
         sock: the socket to read from.
-        buf:  bytes left over from the previous call (b"" the first time).
+        buffer: bytes left over from the previous call (b"" the first time).
     Returns:
         (line, leftover):
         line     - one message without the "\\n", or None if the other side
                    closed the connection first.
         leftover - bytes already received that belong to the next message.
     """
-    while b"\n" not in buf:
+    while b"\n" not in buffer:
         chunk = sock.recv(4096)
         if not chunk:
-            return None, buf
-        buf += chunk
-    line, leftover = buf.split(b"\n", 1)
+            return None, buffer
+        buffer += chunk
+    line, leftover = buffer.split(b"\n", 1)
     return line, leftover
 
 
-def send_json(sock: socket.socket, obj: Dict[str, Any]) -> None:
+def send_json(sock: socket.socket, message: Dict[str, Any]) -> None:
     """
     Send one message: the object as JSON, followed by "\\n".
 
     Args:
         sock: the socket to write to.
-        obj:  the dict to send.
+        message: the dict to send.
     """
-    sock.sendall((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+    sock.sendall((json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
 def make_error(message: str) -> Dict[str, Any]:
@@ -289,9 +289,9 @@ class ServerConnection:
                 self.close()
                 self.last_error = f"no response within {self.timeout:.0f} seconds"
                 return None
-            except (OSError, ValueError) as e:
+            except (OSError, ValueError) as error:
                 self.close()
-                self.last_error = str(e) or type(e).__name__
+                self.last_error = str(error) or type(error).__name__
                 if not was_open:
                     return None
         return None
@@ -323,8 +323,8 @@ def _parse_request(line: bytes) -> Tuple[Optional[Dict[str, Any]], Optional[Dict
     """
     try:
         request = json.loads(line.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as e:
-        return None, make_error(f"Malformed JSON: {e}")
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        return None, make_error(f"Malformed JSON: {error}")
     if not isinstance(request, dict):
         return None, make_error("Bad request: expected a JSON object")
     return request, None
@@ -453,8 +453,8 @@ def handle_client(conn: socket.socket, addr, cache: ProxyCache,
                     send_json(conn, error_response)
                     continue
                 send_json(conn, _answer_request(request, cache, server, started))
-        except OSError as e:
-            print(f"[proxy] ! socket error with {addr}: {e}")
+        except OSError as error:
+            print(f"[proxy] ! socket error with {addr}: {error}")
         finally:
             server.close()
     print(f"[proxy] - connection from {addr} closed  (hits={cache.hits}, misses={cache.misses})")

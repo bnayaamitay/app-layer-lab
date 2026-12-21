@@ -89,26 +89,26 @@ def print_response(response: Optional[Dict[str, Any]]) -> None:
 # ======================================================================
 # Framing
 # ======================================================================
-def recv_line(sock: socket.socket, buf: bytes) -> Tuple[Optional[bytes], bytes]:
+def recv_line(sock: socket.socket, buffer: bytes) -> Tuple[Optional[bytes], bytes]:
     """
     Read ONE complete message (one line) from the socket.
     Same contract as server.recv_line().
 
     Args:
         sock: the socket to read from.
-        buf:  bytes left over from the previous call (b"" the first time).
+        buffer: bytes left over from the previous call (b"" the first time).
     Returns:
         (line, leftover):
         line     - one message without the "\\n", or None if the other side
                    closed the connection first.
         leftover - bytes already received that belong to the next message.
     """
-    while b"\n" not in buf:
+    while b"\n" not in buffer:
         chunk = sock.recv(4096)
         if not chunk:
-            return None, buf
-        buf += chunk
-    line, leftover = buf.split(b"\n", 1)
+            return None, buffer
+        buffer += chunk
+    line, leftover = buffer.split(b"\n", 1)
     return line, leftover
 
 
@@ -140,7 +140,7 @@ class Connection:
             ConnectionRefusedError if nothing listens on host:port.
         """
         self.sock = socket.create_connection((host, port), timeout=timeout)
-        self.buf = b""
+        self.buffer = b""
 
     def request(self, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """
@@ -156,19 +156,19 @@ class Connection:
         data = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
         try:
             self.sock.sendall(data)
-            line, self.buf = recv_line(self.sock, self.buf)
+            line, self.buffer = recv_line(self.sock, self.buffer)
         except socket.timeout:
             return {"ok": False, "error": "Request timed out waiting for server response"}
-        except OSError as e:
-            return {"ok": False, "error": f"Network error: {e}"}
+        except OSError as error:
+            return {"ok": False, "error": f"Network error: {error}"}
 
         if line is None:
             return None
 
         try:
             return json.loads(line.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as e:
-            return {"ok": False, "error": f"Invalid JSON response from server: {e}"}
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            return {"ok": False, "error": f"Invalid JSON response from server: {error}"}
 
     def close(self) -> None:
         """
@@ -188,7 +188,7 @@ class Connection:
         """Start of a `with` block: return the open connection."""
         return self
 
-    def __exit__(self, *exc) -> None:
+    def __exit__(self, *exc_info) -> None:
         """End of a `with` block: close the connection."""
         self.close()
 

@@ -123,7 +123,7 @@ _ALLOWED_OPS = {
     ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod,
     ast.Pow: operator.pow, ast.USub: operator.neg, ast.UAdd: operator.pos,
     # `not x` always gives a real bool (True / False), like the comparisons.
-    ast.Not: lambda x: not x,
+    ast.Not: lambda value: not value,
 }
 
 # Comparison operators. Python can also parse `in`, `not in`, `is` and
@@ -247,11 +247,11 @@ def _eval_compare(node: ast.Compare) -> bool:
         True or False.
     """
     left = _eval_node(node.left)
-    for op, right_node in zip(node.ops, node.comparators):
-        if type(op) not in _ALLOWED_CMP_OPS:
+    for comparison_op, right_node in zip(node.ops, node.comparators):
+        if type(comparison_op) not in _ALLOWED_CMP_OPS:
             raise ValueError("illegal comparison operator")
         right = _eval_node(right_node)
-        if not _ALLOWED_CMP_OPS[type(op)](left, right):
+        if not _ALLOWED_CMP_OPS[type(comparison_op)](left, right):
             return False
         left = right
     return True
@@ -272,9 +272,9 @@ def _eval_bool_op(node: ast.BoolOp) -> bool:
         True or False.
     """
     if isinstance(node.op, ast.And):
-        return all(bool(_eval_node(v)) for v in node.values)
+        return all(bool(_eval_node(value)) for value in node.values)
     if isinstance(node.op, ast.Or):
-        return any(bool(_eval_node(v)) for v in node.values)
+        return any(bool(_eval_node(value)) for value in node.values)
     raise ValueError("illegal boolean operator")
 
 
@@ -446,8 +446,8 @@ def call_gpt(prompt: str) -> str:
     try:
         response = _get_gemini_client(api_key).models.generate_content(
             model=model, contents=prompt)
-    except Exception as e:  # network, bad key, quota, unknown model, SDK missing ...
-        raise GPTError(f"{type(e).__name__}: {e}") from e
+    except Exception as error:  # network, bad key, quota, unknown model, SDK missing ...
+        raise GPTError(f"{type(error).__name__}: {error}") from error
     if not response.text:
         raise GPTError("the model returned an empty answer")
     return response.text
@@ -556,8 +556,8 @@ def handle_request(request: Dict[str, Any], cache: LRUCache) -> Dict[str, Any]:
     """
     try:
         mode, data, options = _read_request_fields(request)
-    except BadRequest as e:
-        return make_error(str(e))
+    except BadRequest as error:
+        return make_error(str(error))
     use_cache = bool(options.get("cache", True))
 
     started = time.time()
@@ -573,15 +573,15 @@ def handle_request(request: Dict[str, Any], cache: LRUCache) -> Dict[str, Any]:
 
     try:
         result = _run_mode(mode, data)
-    except BadRequest as e:
-        return make_error(str(e))
-    except NotImplementedError as e:
-        return make_error(f"Not implemented: {e}")
-    except GPTError as e:
-        return make_error(f"GPT error: {e}")
+    except BadRequest as error:
+        return make_error(str(error))
+    except NotImplementedError as error:
+        return make_error(f"Not implemented: {error}")
+    except GPTError as error:
+        return make_error(f"GPT error: {error}")
     except (SyntaxError, ValueError, ZeroDivisionError, OverflowError, TypeError,
-            RecursionError, MemoryError) as e:
-        return make_error(f"Bad expression: {e}")
+            RecursionError, MemoryError) as error:
+        return make_error(f"Bad expression: {error}")
 
     took_ms = _elapsed_ms(started)
     if use_cache:
@@ -592,7 +592,7 @@ def handle_request(request: Dict[str, Any], cache: LRUCache) -> Dict[str, Any]:
 # ======================================================================
 # Framing and the per-connection loop
 # ======================================================================
-def send_json(conn: socket.socket, obj: Dict[str, Any]) -> None:
+def send_json(conn: socket.socket, message: Dict[str, Any]) -> None:
     """
     Send one message: the object as JSON, followed by "\\n".
     json.dumps never writes a raw newline, so "\\n" cannot appear inside a
@@ -600,31 +600,31 @@ def send_json(conn: socket.socket, obj: Dict[str, Any]) -> None:
 
     Args:
         conn: the socket to write to.
-        obj:  the response dict to send.
+        message: the response dict to send.
     """
-    conn.sendall((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+    conn.sendall((json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
-def recv_line(conn: socket.socket, buf: bytes) -> Tuple[Optional[bytes], bytes]:
+def recv_line(conn: socket.socket, buffer: bytes) -> Tuple[Optional[bytes], bytes]:
     """
     Read ONE complete message (one line) from the socket.
 
     Args:
         conn: the socket to read from.
-        buf:  bytes left over from the previous call (b"" the first time).
+        buffer: bytes left over from the previous call (b"" the first time).
     Returns:
         (line, leftover):
         line     - one message without the "\\n" at the end, or None if the
                    other side closed the connection before a full message came.
         leftover - bytes already received that belong to the NEXT message.
-                   Pass them back in as `buf` on the next call.
+                   Pass them back in as `buffer` on the next call.
     """
-    while b"\n" not in buf:
+    while b"\n" not in buffer:
         chunk = conn.recv(4096)
         if not chunk:
-            return None, buf
-        buf += chunk
-    line, leftover = buf.split(b"\n", 1)
+            return None, buffer
+        buffer += chunk
+    line, leftover = buffer.split(b"\n", 1)
     return line, leftover
 
 
@@ -640,8 +640,8 @@ def _answer_line(line: bytes, cache: LRUCache) -> Dict[str, Any]:
     """
     try:
         request = json.loads(line.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as e:
-        return make_error(f"Malformed JSON: {e}")
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        return make_error(f"Malformed JSON: {error}")
     return handle_request(request, cache)
 
 
@@ -666,8 +666,8 @@ def handle_client(conn: socket.socket, addr, cache: LRUCache) -> None:
                         print(f"[server] ! {addr} disconnected mid-message ({len(buffer)} trailing bytes)")
                     break  # the client closed the connection
                 send_json(conn, _answer_line(line, cache))
-        except OSError as e:
-            print(f"[server] ! socket error with {addr}: {e}")
+        except OSError as error:
+            print(f"[server] ! socket error with {addr}: {error}")
     print(f"[server] - connection from {addr} closed")
 
 
