@@ -16,11 +16,13 @@ What is GIVEN (came ready in the skeleton):
     safe_eval_expr  - safe ARITHMETIC evaluation using the `ast` module. No eval()!
     call_gpt        - stub that answers without any API key.
     handle_request  - checks a parsed request and sends it to calc / gpt.
-    send_json       - turns a response into JSON and writes it to the socket.
+    send_json       - turns a response into JSON and writes it to the socket
+                      (now in framing.py, shared with the client and the proxy).
     serve           - accept loop, one thread per client connection.
 
 What YOU must complete (all done):
-    DONE 1  recv_line()      framing: read ONE complete message from the byte stream.
+    DONE 1  recv_line()      framing: read ONE complete message from the byte stream
+                             (in framing.py, shared with the client and the proxy).
     DONE 2  handle_client()  persistent connection + error handling.
     DONE 3  _eval_node()     comparisons (< <= == != > >=) and and / or / not.
     DONE 4  safe_eval_expr() booleans as JSON true/false, ints stay ints, size limits.
@@ -42,6 +44,8 @@ import socket
 import threading
 import time
 from typing import Any, Dict, Optional, Tuple
+
+from framing import MessageTooLong, recv_line, send_json
 
 
 # ======================================================================
@@ -590,44 +594,8 @@ def handle_request(request: Dict[str, Any], cache: LRUCache) -> Dict[str, Any]:
 
 
 # ======================================================================
-# Framing and the per-connection loop
+# The per-connection loop (framing itself is in framing.py)
 # ======================================================================
-def send_json(conn: socket.socket, message: Dict[str, Any]) -> None:
-    """
-    Send one message: the object as JSON, followed by "\\n".
-    json.dumps never writes a raw newline, so "\\n" cannot appear inside a
-    message and safely marks where it ends.
-
-    Args:
-        conn: the socket to write to.
-        message: the response dict to send.
-    """
-    conn.sendall((json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8"))
-
-
-def recv_line(conn: socket.socket, buffer: bytes) -> Tuple[Optional[bytes], bytes]:
-    """
-    Read ONE complete message (one line) from the socket.
-
-    Args:
-        conn: the socket to read from.
-        buffer: bytes left over from the previous call (b"" the first time).
-    Returns:
-        (line, leftover):
-        line     - one message without the "\\n" at the end, or None if the
-                   other side closed the connection before a full message came.
-        leftover - bytes already received that belong to the NEXT message.
-                   Pass them back in as `buffer` on the next call.
-    """
-    while b"\n" not in buffer:
-        chunk = conn.recv(4096)
-        if not chunk:
-            return None, buffer
-        buffer += chunk
-    line, leftover = buffer.split(b"\n", 1)
-    return line, leftover
-
-
 def _answer_line(line: bytes, cache: LRUCache) -> Dict[str, Any]:
     """
     Turn one received line into the response to send back.
@@ -666,6 +634,14 @@ def handle_client(conn: socket.socket, addr, cache: LRUCache) -> None:
                         print(f"[server] ! {addr} disconnected mid-message ({len(buffer)} trailing bytes)")
                     break  # the client closed the connection
                 send_json(conn, _answer_line(line, cache))
+        except MessageTooLong as error:
+            # Without a "\n" we cannot tell where the next message starts,
+            # so we answer once and close the connection.
+            print(f"[server] ! {addr} sent a message that is too long")
+            try:
+                send_json(conn, make_error(f"Message too long: {error}"))
+            except OSError:
+                pass
         except OSError as error:
             print(f"[server] ! socket error with {addr}: {error}")
     print(f"[server] - connection from {addr} closed")
@@ -674,6 +650,12 @@ def handle_client(conn: socket.socket, addr, cache: LRUCache) -> None:
 # ======================================================================
 # Accept loop
 # ======================================================================
+# On Windows a blocking accept() does not wake up for Ctrl+C, so the server
+# could only be stopped with taskkill. With a timeout, accept() returns every
+# ACCEPT_POLL_SECONDS and Python gets the chance to raise KeyboardInterrupt.
+ACCEPT_POLL_SECONDS = 1.0
+
+
 def serve(host: str, port: int, cache_size: int) -> None:
     """
     Listen for clients and serve each one in its own thread, until Ctrl+C.
@@ -687,14 +669,19 @@ def serve(host: str, port: int, cache_size: int) -> None:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind((host, port))
         listener.listen(16)
-        print(f"[server] listening on {host}:{port} (cache size={cache_size})")
+        listener.settimeout(ACCEPT_POLL_SECONDS)
+        print(f"[server] listening on {host}:{port} (cache size={cache_size}), Ctrl+C to stop")
         try:
             while True:
-                conn, addr = listener.accept()
+                try:
+                    conn, addr = listener.accept()
+                except socket.timeout:
+                    continue  # nobody connected; loop so Ctrl+C is noticed
+                conn.settimeout(None)  # the client socket itself stays blocking
                 threading.Thread(target=handle_client, args=(conn, addr, cache), daemon=True).start()
         except KeyboardInterrupt:
             # Scenario 3 in the assignment shuts the server down while the
-            # proxy keeps running. Ctrl+C here is enough.
+            # proxy keeps running: Ctrl+C in the server's window.
             print("\n[server] shutting down")
 
 

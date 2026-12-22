@@ -23,7 +23,7 @@ What was GIVEN in the skeleton:
     the overall shape of handle_client().
 
 What we completed:
-    recv_line()       framing, same contract as in server.py
+    recv_line()       framing (now in framing.py, shared with the server and the client)
     cache_key()       mode + data, keys sorted; options are NOT part of the key
     ProxyCache        LRU (OrderedDict) with a lock and hit / miss counters
     ServerConnection  ONE persistent connection to the server per client,
@@ -45,47 +45,15 @@ import threading
 import time
 from typing import Any, Dict, Optional, Tuple
 
+from framing import MessageTooLong, recv_line, send_json
+
 # A real GPT call on the server can take several seconds.
 SERVER_TIMEOUT = 30.0
 
 
 # ======================================================================
-# Framing and small helpers
+# Small helpers (framing itself is in framing.py)
 # ======================================================================
-def recv_line(sock: socket.socket, buffer: bytes) -> Tuple[Optional[bytes], bytes]:
-    """
-    Read ONE complete message (one line) from the socket.
-    Same contract as server.recv_line().
-
-    Args:
-        sock: the socket to read from.
-        buffer: bytes left over from the previous call (b"" the first time).
-    Returns:
-        (line, leftover):
-        line     - one message without the "\\n", or None if the other side
-                   closed the connection first.
-        leftover - bytes already received that belong to the next message.
-    """
-    while b"\n" not in buffer:
-        chunk = sock.recv(4096)
-        if not chunk:
-            return None, buffer
-        buffer += chunk
-    line, leftover = buffer.split(b"\n", 1)
-    return line, leftover
-
-
-def send_json(sock: socket.socket, message: Dict[str, Any]) -> None:
-    """
-    Send one message: the object as JSON, followed by "\\n".
-
-    Args:
-        sock: the socket to write to.
-        message: the dict to send.
-    """
-    sock.sendall((json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8"))
-
-
 def make_error(message: str) -> Dict[str, Any]:
     """
     Build an error that the proxy itself produces (the server never saw
@@ -289,7 +257,7 @@ class ServerConnection:
                 self.close()
                 self.last_error = f"no response within {self.timeout:.0f} seconds"
                 return None
-            except (OSError, ValueError) as error:
+            except (OSError, ValueError, MessageTooLong) as error:
                 self.close()
                 self.last_error = str(error) or type(error).__name__
                 if not was_open:
@@ -453,6 +421,14 @@ def handle_client(conn: socket.socket, addr, cache: ProxyCache,
                     send_json(conn, error_response)
                     continue
                 send_json(conn, _answer_request(request, cache, server, started))
+        except MessageTooLong as error:
+            # Without a "\n" we cannot tell where the next message starts,
+            # so we answer once and close the connection.
+            print(f"[proxy] ! {addr} sent a message that is too long")
+            try:
+                send_json(conn, make_error(f"Message too long: {error}"))
+            except OSError:
+                pass
         except OSError as error:
             print(f"[proxy] ! socket error with {addr}: {error}")
         finally:
@@ -463,6 +439,11 @@ def handle_client(conn: socket.socket, addr, cache: ProxyCache,
 # ======================================================================
 # Accept loop
 # ======================================================================
+# On Windows a blocking accept() does not wake up for Ctrl+C. With a timeout,
+# accept() returns every ACCEPT_POLL_SECONDS and Ctrl+C is noticed.
+ACCEPT_POLL_SECONDS = 1.0
+
+
 def serve(listen_host: str, listen_port: int, server_host: str, server_port: int,
           cache_size: int) -> None:
     """
@@ -478,10 +459,16 @@ def serve(listen_host: str, listen_port: int, server_host: str, server_port: int
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind((listen_host, listen_port))
         listener.listen(16)
-        print(f"[proxy] {listen_host}:{listen_port} -> {server_host}:{server_port} (cache size={cache_size})")
+        listener.settimeout(ACCEPT_POLL_SECONDS)
+        print(f"[proxy] {listen_host}:{listen_port} -> {server_host}:{server_port} "
+              f"(cache size={cache_size}), Ctrl+C to stop")
         try:
             while True:
-                conn, addr = listener.accept()
+                try:
+                    conn, addr = listener.accept()
+                except socket.timeout:
+                    continue  # nobody connected; loop so Ctrl+C is noticed
+                conn.settimeout(None)  # the client socket itself stays blocking
                 threading.Thread(target=handle_client,
                                  args=(conn, addr, cache, server_host, server_port),
                                  daemon=True).start()
