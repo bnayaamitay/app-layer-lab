@@ -22,7 +22,7 @@ What is GIVEN (came ready in the skeleton):
     main                                    - argument parsing and routing
 
 What YOU must complete (all done):
-    DONE 1  recv_line()            framing, same contract as in server.py
+    DONE 1  recv_line()            framing (now in framing.py, shared with the server and the proxy)
     DONE 2  Connection.request()   send one request, wait for its ONE response
     DONE 3  Connection.close()     close the connection cleanly (FIN in Wireshark)
     DONE 4  interactive_loop()     menu: preset / typed expression / GPT prompt / quit
@@ -31,7 +31,9 @@ import argparse
 import json
 import socket
 import sys
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional
+
+from framing import MessageTooLong, recv_line, send_json
 
 # Ready-made expressions the user can pick from the menu.
 PRESET_EXPRESSIONS = [
@@ -87,32 +89,6 @@ def print_response(response: Optional[Dict[str, Any]]) -> None:
 
 
 # ======================================================================
-# Framing
-# ======================================================================
-def recv_line(sock: socket.socket, buffer: bytes) -> Tuple[Optional[bytes], bytes]:
-    """
-    Read ONE complete message (one line) from the socket.
-    Same contract as server.recv_line().
-
-    Args:
-        sock: the socket to read from.
-        buffer: bytes left over from the previous call (b"" the first time).
-    Returns:
-        (line, leftover):
-        line     - one message without the "\\n", or None if the other side
-                   closed the connection first.
-        leftover - bytes already received that belong to the next message.
-    """
-    while b"\n" not in buffer:
-        chunk = sock.recv(4096)
-        if not chunk:
-            return None, buffer
-        buffer += chunk
-    line, leftover = buffer.split(b"\n", 1)
-    return line, leftover
-
-
-# ======================================================================
 # One open connection
 # ======================================================================
 class Connection:
@@ -141,6 +117,7 @@ class Connection:
         """
         self.sock = socket.create_connection((host, port), timeout=timeout)
         self.buffer = b""
+        self.is_open = True
 
     def request(self, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """
@@ -152,15 +129,25 @@ class Connection:
             The response dict. Timeouts, network errors and invalid JSON are
             returned as {"ok": False, "error": ...}.
             None if the other side closed the connection before answering.
+
+        After a timeout or a network error the connection is CLOSED
+        (is_open becomes False). If we kept it open, the late answer to this
+        request could still arrive and would be read as the answer to the
+        NEXT request, so every answer from then on would belong to the
+        request before it.
         """
-        data = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+        if not self.is_open:
+            return {"ok": False, "error": "The connection is closed"}
         try:
-            self.sock.sendall(data)
+            send_json(self.sock, payload)
             line, self.buffer = recv_line(self.sock, self.buffer)
         except socket.timeout:
-            return {"ok": False, "error": "Request timed out waiting for server response"}
-        except OSError as error:
-            return {"ok": False, "error": f"Network error: {error}"}
+            self.close()
+            return {"ok": False, "error": "Request timed out waiting for server response "
+                                          "(connection closed)"}
+        except (OSError, MessageTooLong) as error:
+            self.close()
+            return {"ok": False, "error": f"Network error: {error} (connection closed)"}
 
         if line is None:
             return None
@@ -175,6 +162,7 @@ class Connection:
         Close cleanly, so the other side sees a FIN (its recv returns b"").
         Safe to call more than once.
         """
+        self.is_open = False
         try:
             self.sock.shutdown(socket.SHUT_RDWR)
         except OSError:
@@ -304,6 +292,7 @@ def interactive_loop(conn: Connection) -> None:
             1/2/3   -> ask the follow-up question, build the request
                        send it, print the response
                        no response -> the server closed the connection -> stop
+                       timeout / network error -> the connection was closed -> stop
 
     Args:
         conn: an open Connection to the server or the proxy.
@@ -329,6 +318,9 @@ def interactive_loop(conn: Connection) -> None:
             print_response(response)
             if response is None:
                 print("Server closed the connection. Exiting.")
+                return
+            if not conn.is_open:
+                print("The connection was closed. Start the client again.")
                 return
     except UserQuit:
         print("\nExiting.")
