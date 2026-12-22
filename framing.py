@@ -1,6 +1,6 @@
 # framing.py
 """
-EX2 - Message framing, shared by the server, the proxy and the client.
+Message framing, shared by the server, the proxy and the client.
 
 TCP delivers a stream of bytes, not messages: one send() on one side can
 arrive as several recv() calls on the other side, and several short messages
@@ -12,9 +12,8 @@ message with "\\n":
 json.dumps never writes a raw newline (a newline inside a string becomes the
 two characters backslash and n), so "\\n" cannot appear inside a message.
 
-The skeleton had its own copy of recv_line() in server.py, client.py and
-proxy.py, all with the same contract. Keeping ONE copy here means a fix is
-made once and the three programs can never frame messages differently.
+Keeping ONE copy of this code for all three programs means a fix is made
+once and they can never frame messages differently.
 """
 import json
 import socket

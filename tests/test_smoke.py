@@ -1,6 +1,6 @@
 # tests/test_smoke.py
 """
-Smoke tests for EX2: start the server and the proxy in background threads and
+Smoke tests: start the server and the proxy in background threads and
 talk to them with the client's own helpers.
 
 Run (from the project root):
@@ -8,11 +8,9 @@ Run (from the project root):
 or
     python tests/test_smoke.py
 
-The tests FAIL until you complete the TODOs - use them as a checklist, not as
-proof of correctness (they do not cover everything the assignment asks for).
-If you renamed things in client.py, update the imports / calls below.
-Scenario 3 (server shut down, proxy still answers from cache) is not covered
-here - it needs a real shutdown; do it by hand and capture it with Wireshark.
+These cover the basic request / response paths end to end. The detailed
+cases are in test_calc.py, test_proxy.py (including the server going down
+behind the proxy), test_gpt.py and test_framing.py.
 """
 import json
 import os

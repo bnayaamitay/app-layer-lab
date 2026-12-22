@@ -1,6 +1,6 @@
 # proxy.py
 """
-EX2 - Caching proxy
+Caching proxy
 
         client  <--TCP-->  proxy  <--TCP-->  server
 
@@ -18,18 +18,15 @@ and the next begins, so it could never answer from a cache. The proxy:
     4. on a MISS sends the request to the server, stores the answer, replies,
     5. keeps working (for cached requests!) when the server is down.
 
-What was GIVEN in the skeleton:
-    argument parsing, the listening socket, one thread per client connection,
-    the overall shape of handle_client().
-
-What we completed:
-    recv_line()       framing (now in framing.py, shared with the server and the client)
+Main parts:
     cache_key()       mode + data, keys sorted; options are NOT part of the key
     ProxyCache        LRU (OrderedDict) with a lock and hit / miss counters
     ServerConnection  ONE persistent connection to the server per client,
                       reconnecting once if the server was restarted
-                      (replaces the skeleton's forward_to_server())
     handle_client()   hit / miss / server-down logic, many requests per connection
+    serve()           one thread per client; Ctrl+C stops it, also on Windows
+Framing (send_json / recv_line) is in framing.py, shared with the server and
+the client.
 
 Every answer the proxy sends carries meta.served_by:
     "proxy"   - answered from the proxy cache, the server was not contacted
@@ -478,7 +475,7 @@ def serve(listen_host: str, listen_port: int, server_host: str, server_port: int
 
 def main() -> None:
     """Read the command-line arguments and start the proxy."""
-    parser = argparse.ArgumentParser(description="EX2 caching proxy")
+    parser = argparse.ArgumentParser(description="Caching proxy for the calc / gpt JSON-over-TCP protocol")
     parser.add_argument("--listen-host", default="127.0.0.1")
     parser.add_argument("--listen-port", type=int, default=5554)
     parser.add_argument("--server-host", default="127.0.0.1")

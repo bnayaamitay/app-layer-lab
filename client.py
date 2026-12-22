@@ -1,10 +1,10 @@
 # client.py
 """
-EX2 - JSON-over-TCP client
+JSON-over-TCP client
 
 Two ways to use it:
 
-  one-shot (handy for scripts and for the examples in the assignment):
+  one-shot (handy for scripts):
       python client.py --host 127.0.0.1 --port 5555 --mode calc --expr "1+2*3"
       python client.py --host 127.0.0.1 --port 5555 --mode gpt  --prompt "count to 10"
 
@@ -15,17 +15,15 @@ Two ways to use it:
 The client does not know (or care) whether host:port is the real server or
 the proxy. That is the whole point of the proxy speaking the same protocol.
 
-What is GIVEN (came ready in the skeleton):
-    build_calc_request / build_gpt_request  - request dicts (match protocol.md!)
-    PRESET_EXPRESSIONS                      - ready-made expressions for the menu
-    print_response                          - pretty printer
-    main                                    - argument parsing and routing
-
-What YOU must complete (all done):
-    DONE 1  recv_line()            framing (now in framing.py, shared with the server and the proxy)
-    DONE 2  Connection.request()   send one request, wait for its ONE response
-    DONE 3  Connection.close()     close the connection cleanly (FIN in Wireshark)
-    DONE 4  interactive_loop()     menu: preset / typed expression / GPT prompt / quit
+Main parts:
+    build_calc_request / build_gpt_request  - request dicts (see protocol.md)
+    Connection.request()   send one request, wait for its ONE response; after a
+                           timeout or a network error the connection is closed
+    Connection.close()     close the connection cleanly (FIN in Wireshark)
+    interactive_loop()     menu: preset / typed expression / GPT prompt / quit
+    print_response         pretty printer
+Framing (send_json / recv_line) is in framing.py, shared with the server and
+the proxy.
 """
 import argparse
 import json
@@ -200,7 +198,7 @@ def send_one_request(host: str, port: int, payload: Dict[str, Any]) -> Optional[
 # Interactive mode
 # ======================================================================
 MENU = """
---- EX2 client -------------------------------------------
+--- client -----------------------------------------------
   1) calc  - pick a preset expression
   2) calc  - type an expression (arithmetic or logical)
   3) gpt   - type a prompt
@@ -351,7 +349,7 @@ def build_one_shot_request(args: argparse.Namespace) -> Dict[str, Any]:
 
 def main() -> None:
     """Read the command-line arguments and run one-shot or interactive mode."""
-    parser = argparse.ArgumentParser(description="EX2 client (calc / gpt over JSON TCP)")
+    parser = argparse.ArgumentParser(description="Client for the calc / gpt JSON-over-TCP protocol")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=5555, help="server or proxy port")
     parser.add_argument("--mode", choices=["calc", "gpt"], help="one-shot mode; omit for the interactive menu")
