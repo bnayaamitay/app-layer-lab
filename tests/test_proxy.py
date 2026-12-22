@@ -4,8 +4,8 @@ Tests for proxy.py.
 
 Socket tests put the proxy in front of a small FAKE server that counts how
 many requests actually reach it and can be shut down on demand. That is how
-we prove "a cache hit does not contact the server" (scenario 2) and
-"cached requests still work when the server is down" (scenario 3).
+we prove "a cache hit does not contact the server" and
+"cached requests still work when the server is down".
 
 Run (from the project root):
     python -m pytest tests/
@@ -210,7 +210,7 @@ def test_malformed_json_is_answered_by_proxy_and_connection_stays_open():
 
 
 def test_server_down_cached_still_served_uncached_gets_error():
-    """Scenario 3: the cache keeps working, a miss gets a clean error."""
+    """Server down: the cache keeps working, a miss gets a clean error."""
     fake_server = FakeServer()
     port = start_proxy(fake_server.port)
     with client.Connection(HOST, port) as connection:

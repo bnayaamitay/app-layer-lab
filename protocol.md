@@ -1,291 +1,291 @@
-# פרוטוקול התקשורת: Client, Proxy, Server
+# Communication protocol: client, proxy, server
 
-המערכת מקבלת מהלקוח בקשת חישוב (`calc`) או שאלה למודל שפה (`gpt`) ומחזירה תשובה אחת לכל בקשה. יש בה שלושה רכיבים: לקוח, שרת שמבצע את העבודה, ופרוקסי עם מטמון שיושב ביניהם. כל הרכיבים מדברים באותו פרוטוקול, ולכן הלקוח לא יודע ולא צריך לדעת אם הכתובת שקיבל היא של השרת או של הפרוקסי. ההבדל היחיד מבחינתו הוא הפורט.
+The system takes a calculation request (`calc`) or a language-model prompt (`gpt`) from the client and returns exactly one response per request. It has three components: a client, a server that does the work, and a caching proxy that sits between them. All of them speak the same protocol, so the client does not know, and does not need to know, whether the address it was given belongs to the server or to the proxy. From its point of view the only difference is the port.
 
-## 1. סקירה כללית
+## 1. Overview
 
-הפרוטוקול רץ מעל TCP ו-IPv4 (`AF_INET`, `SOCK_STREAM`). זה פרוטוקול משלנו בשכבת האפליקציה, מבוסס JSON, ולא HTTP. הדפוס הוא בקשה ותשובה על חיבור מתמשך: הלקוח שולח בקשה אחת, מחכה לתשובה אחת, ויכול להמשיך לשלוח על אותו חיבור.
+The protocol runs over TCP and IPv4 (`AF_INET`, `SOCK_STREAM`). It is a custom JSON-based application-layer protocol, not HTTP. The pattern is request and response over a persistent connection: the client sends one request, waits for one response, and can keep sending on the same connection.
 
 ```
 Client  ──TCP──>  Proxy (5554)  ──TCP──>  Server (5555)
-Client  ──TCP──────────────────────────>  Server (5555)     (בלי פרוקסי)
+Client  ──TCP──────────────────────────>  Server (5555)     (without the proxy)
 ```
 
-## 2. מסגור הודעות (Framing)
+## 2. Message framing
 
-### 2.1 סימן סוף הודעה
+### 2.1 End-of-message marker
 
-כל הודעה, בקשה או תשובה, היא אובייקט JSON אחד בשורה אחת, ואחריו תו ירידת שורה `\n` (הבית `0x0a`). הצד המקבל קורא בתים עד שהוא פוגש `\n`, וכל מה שלפניו הוא הודעה אחת שלמה.
+Every message, request or response, is a single JSON object on a single line, followed by a newline character `\n` (the byte `0x0a`). The receiving side reads bytes until it meets `\n`, and everything before it is one complete message.
 
-### 2.2 למה צריך מסגור ב-TCP
+### 2.2 Why TCP needs framing
 
-TCP מעביר זרם בתים ולא הודעות. מה שנשלח ב-`send` אחד יכול להגיע בכמה קריאות `recv`, וכמה הודעות קצרות יכולות להגיע יחד בקריאה אחת. לכן `recv` עשוי להחזיר חצי הודעה, הודעה שלמה, או הודעה וחצי. בלי סימן מוסכם הצד המקבל לא יודע איפה הודעה נגמרת ואיפה מתחילה הבאה.
+TCP carries a stream of bytes, not messages. What was sent in one `send` can arrive over several `recv` calls, and several short messages can arrive together in a single call. So `recv` may return half a message, a whole message, or a message and a half. Without an agreed marker the receiver cannot tell where one message ends and the next begins.
 
-הפונקציה `recv_line` מטפלת בזה. היא נמצאת בקובץ `framing.py`, יחד עם `send_json`, ושלושת הרכיבים משתמשים באותו קוד. בשלד היה לכל קובץ עותק משלו, ואיחדנו אותם כדי שתיקון ייעשה במקום אחד ושהשרת, הלקוח והפרוקסי לא יוכלו למסגר הודעות בצורה שונה:
+The function `recv_line` handles this. It lives in `framing.py`, together with `send_json`, and all three components use the same code, so a fix is made in one place and the server, the client and the proxy can never frame messages differently:
 
-1. כל עוד אין `\n` בבאפר, היא קוראת עד 4096 בתים נוספים ומוסיפה אותם לבאפר.
-2. כשמופיע `\n`, היא חותכת במופע הראשון ומחזירה את ההודעה בלי התו.
-3. מה שנשאר אחרי ה-`\n` הוא תחילת ההודעה הבאה. היא מחזירה אותו בנפרד (`leftover`), והקורא מעביר אותו לקריאה הבאה כדי שלא יאבדו בתים.
+1. As long as there is no `\n` in the buffer, it reads up to 4096 more bytes and appends them to the buffer.
+2. When a `\n` appears, it cuts at the first one and returns the message without it.
+3. Whatever follows the `\n` is the start of the next message. It is returned separately (`leftover`), and the caller passes it into the next call so no bytes are lost.
 
-### 2.3 למה בחרנו במנגנון הזה
+### 2.3 Why this mechanism
 
-התו `\n` לא יכול להופיע בתוך הודעה. `json.dumps` לא כותב אף פעם ירידת שורה אמיתית: ירידת שורה בתוך מחרוזת נכתבת כשני התווים `\n` (לוכסן ואות), ובין השדות יש רק רווחים. לכן המפריד חד משמעי.
+The character `\n` cannot appear inside a message. `json.dumps` never writes a real newline: a newline inside a string is written as the two characters `\n` (backslash and letter), and between fields there are only spaces. So the delimiter is unambiguous.
 
-החלופה המקובלת היא קידומת אורך: לפני כל הודעה שולחים כמה בתים שמציינים את אורכה. לא בחרנו בה כי המימוש מסובך יותר (צריך לקרוא כותרת בגודל קבוע ואז בדיוק N בתים), וכי בשיטה שלנו קל לראות את סוף ההודעה ב-Wireshark: הבית האחרון בכל חבילת נתונים הוא `0a`.
+The usual alternative is a length prefix: before each message, send a few bytes that state its length. We did not choose it because the implementation is more involved (read a fixed-size header, then exactly N bytes), and because with our approach the end of a message is easy to see in Wireshark: the last byte of every data packet is `0a`.
 
-### 2.4 קידוד
+### 2.4 Encoding
 
-ההודעות מקודדות ב-UTF-8, ו-`json.dumps` נקרא עם `ensure_ascii=False`. כך פרומפט בעברית עובר כמו שהוא ונראה קריא ב-Wireshark, במקום רצף של `\u05db`. בקידוד UTF-8 כל בית של תו רב-בתים גדול מ-`0x7f`, ולכן אף חלק של אות עברית לא יכול להתפרש בטעות כ-`\n`.
+Messages are encoded as UTF-8, and `json.dumps` is called with `ensure_ascii=False`. That way a non-ASCII prompt (Hebrew, for example) travels as is and stays readable in Wireshark, instead of a run of `\u05db` escapes. In UTF-8 every byte of a multi-byte character is above `0x7f`, so no part of a non-ASCII character can be mistaken for `\n`.
 
-### 2.5 ניתוק באמצע הודעה
+### 2.5 Disconnect in the middle of a message
 
-אם הצד השני סוגר את החיבור (`recv` מחזיר `b""`) לפני שהגיע `\n`, הפונקציה `recv_line` מחזירה `None` יחד עם הבתים שנשארו. השרת והפרוקסי כותבים ללוג כמה בתים נשארו, זורקים אותם כי אין להם הודעה שלמה לענות עליה, וסוגרים את החיבור בלי לקרוס. שאר הלקוחות לא מושפעים, כי כל לקוח מטופל ב-thread משלו.
+If the other side closes the connection (`recv` returns `b""`) before a `\n` has arrived, `recv_line` returns `None` together with the bytes that were left. The server and the proxy log how many bytes were left, drop them because there is no complete message to answer, and close the connection without crashing. Other clients are not affected, since each client is handled in its own thread.
 
-### 2.6 גודל מקסימלי של הודעה
+### 2.6 Maximum message size
 
-הודעה יכולה להיות באורך של עד 1MB (`MAX_MESSAGE_BYTES` ב-`framing.py`). בלי מגבלה, צד ששולח בתים בלי `\n` היה גורם לבאפר לגדול עד שהזיכרון נגמר. ההודעות הארוכות אצלנו הן תשובות GPT של כמה KB, כך שיש הרבה מרווח. אם מגיעים יותר מ-1MB בלי `\n`, השרת או הפרוקסי עונים בשגיאה `Message too long` וסוגרים את החיבור. אי אפשר להמשיך על אותו חיבור, כי בלי `\n` לא ידוע איפה מתחילה ההודעה הבאה.
+A message can be up to 1 MB long (`MAX_MESSAGE_BYTES` in `framing.py`). Without a limit, a peer that sends bytes without `\n` would make the buffer grow until memory runs out. Our longest messages are GPT answers of a few KB, so there is plenty of room. If more than 1 MB arrives without a `\n`, the server or the proxy answers with a `Message too long` error and closes the connection. The connection cannot go on, because without the `\n` there is no way to know where the next message starts.
 
-## 3. מבנה בקשה
+## 3. Request format
 
-### 3.1 שדות משותפים
+### 3.1 Common fields
 
-| שדה | סוג | חובה | ברירת מחדל | משמעות |
-|-----|-----|------|------------|--------|
-| `mode` | מחרוזת | כן | אין | סוג הבקשה: `calc` או `gpt`. כל ערך אחר מחזיר שגיאה |
-| `data` | אובייקט | כן | אין | תוכן הבקשה. השדות שבו תלויים ב-`mode` |
-| `options` | אובייקט | לא | `{}` | הגדרות שלא משנות את התשובה עצמה |
-| `options.cache` | בוליאני | לא | `true` | האם מותר להשתמש במטמון (ראו סעיף 8.2) |
+| Field | Type | Required | Default | Meaning |
+|-------|------|----------|---------|---------|
+| `mode` | string | yes | none | The request type: `calc` or `gpt`. Any other value returns an error |
+| `data` | object | yes | none | The request content. Its fields depend on `mode` |
+| `options` | object | no | `{}` | Settings that do not change the answer itself |
+| `options.cache` | boolean | no | `true` | Whether the cache may be used (see section 8.2) |
 
-אם `data` או `options` אינם אובייקט (למשל מחרוזת או רשימה), חוזרת שגיאה והחיבור נשאר פתוח.
+If `data` or `options` is not an object (a string or a list, for example), an error is returned and the connection stays open.
 
-### 3.2 בקשת חישוב (`calc`)
+### 3.2 Calculation request (`calc`)
 
-| שדה | סוג | חובה | משמעות |
-|-----|-----|------|--------|
-| `data.expr` | מחרוזת לא ריקה | כן | הביטוי לחישוב, עד 1000 תווים. הכללים בסעיף 5 |
+| Field | Type | Required | Meaning |
+|-------|------|----------|---------|
+| `data.expr` | non-empty string | yes | The expression to evaluate, up to 1000 characters. The rules are in section 5 |
 
-דוגמה:
+Example:
 
 ```json
 {"mode": "calc", "data": {"expr": "sin(2+3*4)"}, "options": {"cache": true}}
 ```
 
-### 3.3 בקשת GPT (`gpt`)
+### 3.3 GPT request (`gpt`)
 
-| שדה | סוג | חובה | משמעות |
-|-----|-----|------|--------|
-| `data.prompt` | מחרוזת לא ריקה | כן | הטקסט שנשלח למודל |
+| Field | Type | Required | Meaning |
+|-------|------|----------|---------|
+| `data.prompt` | non-empty string | yes | The text sent to the model |
 
-דוגמה:
+Example:
 
 ```json
-{"mode": "gpt", "data": {"prompt": "כתוב תקציר קצר על רשת מחשבים"}, "options": {"cache": true}}
+{"mode": "gpt", "data": {"prompt": "Write a short summary about computer networks"}, "options": {"cache": true}}
 ```
 
-## 4. מבנה תשובה
+## 4. Response format
 
-השדה `ok` מופיע בכל תשובה, ולפיו הלקוח יודע איך לקרוא את שאר השדות.
+The field `ok` is present in every response, and it tells the client how to read the rest.
 
-### 4.1 תשובת הצלחה
+### 4.1 Success response
 
-| שדה | סוג | משמעות |
-|-----|-----|--------|
-| `ok` | בוליאני | תמיד `true` |
-| `result` | מספר, בוליאני או מחרוזת | תוצאת החישוב (סעיף 5.3 ו-5.4) או התשובה של GPT |
-| `meta.from_cache` | בוליאני | `true` אם התשובה הגיעה ממטמון (של השרת או של הפרוקסי) ולא חושבה מחדש |
-| `meta.took_ms` | מספר שלם | זמן הטיפול בבקשה אצל מי שענה, במילישניות |
-| `meta.served_by` | מחרוזת | מופיע רק כשעוברים דרך הפרוקסי: `proxy` או `server` (סעיף 9) |
+| Field | Type | Meaning |
+|-------|------|---------|
+| `ok` | boolean | Always `true` |
+| `result` | number, boolean or string | The calculation result (sections 5.3 and 5.4) or the GPT answer |
+| `meta.from_cache` | boolean | `true` if the answer came from a cache (the server's or the proxy's) and was not computed again |
+| `meta.took_ms` | integer | Time spent handling the request by whoever answered, in milliseconds |
+| `meta.served_by` | string | Present only when going through the proxy: `proxy` or `server` (section 9) |
 
-דוגמה (ישירות מול השרת):
+Example (directly against the server):
 
 ```json
 {"ok": true, "result": 7, "meta": {"from_cache": false, "took_ms": 0}}
 ```
 
-### 4.2 תשובת שגיאה
+### 4.2 Error response
 
-| שדה | סוג | משמעות |
-|-----|-----|--------|
-| `ok` | בוליאני | תמיד `false` |
-| `error` | מחרוזת | תיאור קריא של השגיאה. מתחיל בקידומת קבועה (סעיף 4.3) |
-| `meta.served_by` | מחרוזת | מופיע רק כשעוברים דרך הפרוקסי: מי יצר את השגיאה |
+| Field | Type | Meaning |
+|-------|------|---------|
+| `ok` | boolean | Always `false` |
+| `error` | string | A readable description of the error. It starts with a fixed prefix (section 4.3) |
+| `meta.served_by` | string | Present only when going through the proxy: who produced the error |
 
-דוגמה:
+Example:
 
 ```json
 {"ok": false, "error": "Bad expression: division by zero"}
 ```
 
-### 4.3 סוגי שגיאה
+### 4.3 Error types
 
-לא הוספנו שדה `code` נפרד. הקידומת של `error` קבועה ומספיקה כדי לזהות את סוג השגיאה, והמשך ההודעה מסביר את הפרטים.
+There is no separate `code` field. The prefix of `error` is fixed and enough to identify the error type, and the rest of the message gives the details.
 
-| קידומת ההודעה | מי מחזיר | מתי |
-|---------------|----------|-----|
-| `Malformed JSON: ...` | שרת או פרוקסי | השורה שהתקבלה אינה JSON תקין או אינה UTF-8 תקין |
-| `Message too long: ...` | שרת או פרוקסי | הגיעו יותר מ-1MB בלי `\n` (סעיף 2.6). אחרי השגיאה החיבור נסגר |
-| `Bad request: expected a JSON object` | שרת או פרוקסי | JSON תקין שאינו אובייקט, למשל `[1, 2]` |
-| `Bad request: 'data' must be a JSON object` | שרת | `data` אינו אובייקט |
-| `Bad request: 'options' must be a JSON object` | שרת | `options` אינו אובייקט |
-| `Bad request: unknown mode '...'` | שרת | `mode` חסר או אינו `calc` או `gpt` |
-| `Bad request: 'expr' is required (string)` | שרת | בבקשת `calc` אין `expr`, או שהוא ריק או לא מחרוזת |
-| `Bad request: 'prompt' is required (string)` | שרת | בבקשת `gpt` אין `prompt`, או שהוא ריק או לא מחרוזת |
-| `Bad expression: ...` | שרת | הביטוי לא חוקי או שאי אפשר לחשב אותו (סעיף 5.5) |
-| `GPT error: ...` | שרת | הקריאה ל-Gemini נכשלה או החזירה תשובה ריקה (סעיף 6) |
-| `Server unavailable: ...` | פרוקסי | Cache Miss והשרת לא זמין (סעיף 8.6) |
+| Message prefix | Returned by | When |
+|----------------|-------------|------|
+| `Malformed JSON: ...` | server or proxy | The received line is not valid JSON or not valid UTF-8 |
+| `Message too long: ...` | server or proxy | More than 1 MB arrived without `\n` (section 2.6). The connection is closed after the error |
+| `Bad request: expected a JSON object` | server or proxy | Valid JSON that is not an object, for example `[1, 2]` |
+| `Bad request: 'data' must be a JSON object` | server | `data` is not an object |
+| `Bad request: 'options' must be a JSON object` | server | `options` is not an object |
+| `Bad request: unknown mode '...'` | server | `mode` is missing or is not `calc` or `gpt` |
+| `Bad request: 'expr' is required (string)` | server | A `calc` request has no `expr`, or it is empty or not a string |
+| `Bad request: 'prompt' is required (string)` | server | A `gpt` request has no `prompt`, or it is empty or not a string |
+| `Bad expression: ...` | server | The expression is invalid or cannot be evaluated (section 5.5) |
+| `GPT error: ...` | server | The call to Gemini failed or returned an empty answer (section 6) |
+| `Server unavailable: ...` | proxy | Cache miss and the server is unreachable (section 8.6) |
 
-## 5. משמעות החישוב (calc)
+## 5. Calculation semantics (`calc`)
 
-השרת לא קורא ל-`eval`. הוא מפרק את הביטוי לעץ תחביר בעזרת המודול `ast` ומחשב רק סוגי צמתים שהותרו במפורש. כל דבר אחר, כמו קריאה ל-`__import__`, גישה למשתנים או מחרוזות, מחזיר `Bad expression`.
+The server never calls `eval`. It parses the expression into a syntax tree with the `ast` module and evaluates only node types that are explicitly allowed. Anything else, such as a call to `__import__`, variable access or strings, returns `Bad expression`.
 
-### 5.1 מה מותר בביטוי
+### 5.1 What an expression may contain
 
-- **מספרים:** שלמים ועשרוניים, כולל כתיב מדעי (`1e3`).
-- **אופרטורים חשבוניים:** `+ - * / // % **`, ו-`+` או `-` אונריים.
-- **פונקציות:** `sin cos tan sqrt log exp max min abs`.
-- **קבועים:** `pi`, `e`, וגם `True` ו-`False`.
-- **סוגריים** לקביעת סדר פעולות.
+- **Numbers:** integers and floats, including scientific notation (`1e3`).
+- **Arithmetic operators:** `+ - * / // % **`, and unary `+` or `-`.
+- **Functions:** `sin cos tan sqrt log exp max min abs`.
+- **Constants:** `pi`, `e`, and also `True` and `False`.
+- **Parentheses** to set the order of operations.
 
-### 5.2 השוואות ואופרטורים לוגיים
+### 5.2 Comparisons and logical operators
 
-- **השוואות:** `< <= == != > >=`. השוואה משורשרת עובדת כמו בפייתון: `1 < 2 < 3` פירושו `(1 < 2) and (2 < 3)`, וכל אופרנד מחושב פעם אחת לכל היותר. האופרטורים `in` ו-`is` אסורים.
-- **לוגיקה:** `and`, `or`, `not`.
+- **Comparisons:** `< <= == != > >=`. Chained comparisons work as in Python: `1 < 2 < 3` means `(1 < 2) and (2 < 3)`, and each operand is evaluated at most once. The operators `in` and `is` are not allowed.
+- **Logic:** `and`, `or`, `not`.
 
-### 5.3 איך מוחזרת תוצאה בוליאנית
+### 5.3 How a boolean result is returned
 
-השוואות, `not`, `and` ו-`or` מחזירים תמיד בוליאני, שעובר ב-JSON כ-`true` או `false`:
+Comparisons, `not`, `and` and `or` always return a boolean, which travels in JSON as `true` or `false`:
 
 ```json
 {"ok": true, "result": false, "meta": {"from_cache": false, "took_ms": 0}}
 ```
 
-`and` ו-`or` מתנהגים כמו בפייתון בדבר אחד: הם עוצרים ברגע שהתוצאה ידועה (short-circuit). לכן `0 and 1/0` מחזיר `false` בלי שגיאת חלוקה באפס. בדבר אחר הם שונים מפייתון: התוצאה היא תמיד בוליאני ולא אחד האופרנדים. בפייתון `1 and 2` הוא `2`, אצלנו הוא `true`. בחרנו כך כדי שביטוי לוגי יחזיר תמיד ערך לוגי, והלקוח לא יצטרך לנחש אם `2` הוא תוצאה חשבונית או ״אמת״.
+`and` and `or` behave like Python in one respect: they stop as soon as the result is known (short-circuit). So `0 and 1/0` returns `false` without a division-by-zero error. In another respect they differ from Python: the result is always a boolean and never one of the operands. In Python `1 and 2` is `2`; here it is `true`. We chose this so that a logical expression always returns a logical value, and the client never has to guess whether `2` is a numeric result or "true".
 
-### 5.4 מספרים שלמים ועשרוניים
+### 5.4 Integers and floats
 
-סוג התוצאה נשמר. חשבון על מספרים שלמים מחזיר מספר שלם: `1+2*3` מחזיר `7` ולא `7.0`. חילוק `/` ופונקציות כמו `sqrt` מחזירים תמיד מספר עשרוני: `7/2` מחזיר `3.5`, ו-`sqrt(16)` מחזיר `4.0`. חילוק שלם `//` על שלמים מחזיר שלם.
+The result type is preserved. Arithmetic on integers returns an integer: `1+2*3` returns `7`, not `7.0`. Division `/` and functions such as `sqrt` always return a float: `7/2` returns `3.5`, and `sqrt(16)` returns `4.0`. Floor division `//` on integers returns an integer.
 
-### 5.5 מקרי קצה
+### 5.5 Edge cases
 
-| ביטוי | תשובה | למה |
-|-------|-------|-----|
+| Expression | Response | Why |
+|------------|----------|-----|
 | `1/0` | `Bad expression: division by zero` | |
-| `sqrt(-1)`, `log(0)` | `Bad expression: math domain error` | אין תוצאה ממשית |
-| `9**9**9`, `2**100000` | `Bad expression: result is too large` | חישוב כזה תוקע את ה-CPU לזמן רב. השרת מעריך את גודל התוצאה לפני החישוב ומסרב לשלמים מעל 10,000 ביטים (כ-3,000 ספרות) |
-| `10**3000 * 10**3000` | `Bad expression: result is too large` | אותה בדיקה רצה אחרי כל פעולה, כך שגם שרשרת כפל נעצרת |
-| `1e308 * 10`, `exp(1000)` | `Bad expression: ...` | התוצאה אינסופית. `json.dumps` היה כותב `Infinity`, וזה לא JSON תקין |
-| `""` (ריק) | `Bad request: 'expr' is required (string)` | |
-| `"   "` (רק רווחים) | `Bad expression: ...` | אין מה לחשב |
-| ביטוי מעל 1000 תווים | `Bad expression: expression is longer than 1000 characters` | נבדק לפני הפירוק, כדי שביטוי ענק לא יעמיס על המפרק |
-| קינון עמוק של סוגריים | `Bad expression: ...` | המפרק של פייתון מגביל עומק, והשרת תופס את השגיאה |
+| `sqrt(-1)`, `log(0)` | `Bad expression: math domain error` | No real result |
+| `9**9**9`, `2**100000` | `Bad expression: result is too large` | Such a computation ties up the CPU for a long time. The server estimates the size of the result before computing it and refuses integers above 10,000 bits (about 3,000 digits) |
+| `10**3000 * 10**3000` | `Bad expression: result is too large` | The same check runs after every operation, so a chain of multiplications is stopped too |
+| `1e308 * 10`, `exp(1000)` | `Bad expression: ...` | The result is infinite. `json.dumps` would write `Infinity`, which is not valid JSON |
+| `""` (empty) | `Bad request: 'expr' is required (string)` | |
+| `"   "` (spaces only) | `Bad expression: ...` | Nothing to evaluate |
+| An expression over 1000 characters | `Bad expression: expression is longer than 1000 characters` | Checked before parsing, so a huge expression does not load the parser |
+| Deeply nested parentheses | `Bad expression: ...` | Python's parser limits the depth, and the server catches the error |
 
-## 6. רכיב GPT
+## 6. The GPT component
 
-השרת מחובר למודל Gemini של Google דרך הספרייה `google-genai`. הבקשה עוברת דרך אותו פרוטוקול בדיוק כמו בקשת חישוב, כולל מטמון בשרת ובפרוקסי. הלקוח לא יודע איזה מודל עונה, ולא צריך לדעת.
+The server is connected to Google's Gemini model through the `google-genai` library. The request goes through exactly the same protocol as a calculation request, including the caches in the server and in the proxy. The client does not know which model answers, and does not need to.
 
-| מצב | מה חוזר |
-|-----|---------|
-| אין מפתח, או שהשורה `GEMINI_API_KEY=` ריקה | תשובת Stub, כך שהמערכת רצה גם בלי מפתח |
-| יש מפתח | הפרומפט נשלח ל-Gemini, והטקסט שחזר הוא `result` |
-| הקריאה נכשלה (רשת, מפתח שגוי, מכסה, מודל לא קיים) או שחזרה תשובה ריקה | תשובת שגיאה שמתחילה ב-`GPT error:` |
+| Situation | What comes back |
+|-----------|-----------------|
+| No key, or the line `GEMINI_API_KEY=` is empty | A stub answer, so the system runs without a key |
+| A key is set | The prompt is sent to Gemini, and the returned text is `result` |
+| The call failed (network, wrong key, quota, unknown model) or returned an empty answer | An error response starting with `GPT error:` |
 
-דוגמת Stub:
+Stub example:
 
 ```json
-{"ok": true, "result": "[GPT-STUB] Received a prompt of 28 characters.", "meta": {"from_cache": false, "took_ms": 0}}
+{"ok": true, "result": "[GPT-STUB] Received a prompt of 45 characters.", "meta": {"from_cache": false, "took_ms": 0}}
 ```
 
-כשהקריאה נכשלת השרת מחזיר שגיאה ולא Stub, משתי סיבות. הראשונה: המשתמש רואה למה זה נכשל ויכול לתקן. השנייה: תשובת Stub היא `ok: true`, ולכן הייתה נשמרת במטמון של השרת ושל הפרוקסי, וגם אחרי שהתקלה עוברת אותה שאלה הייתה ממשיכה לקבל Stub. שגיאה לא נשמרת, אז הניסיון הבא פונה שוב למודל.
+When the call fails the server returns an error and not a stub, for two reasons. First, the user sees why it failed and can fix it. Second, a stub answer is `ok: true`, so it would be stored in the server and proxy caches, and the same prompt would keep getting the stub even after the problem is gone. An error is not cached, so the next attempt goes to the model again.
 
-המפתח נשמר בקובץ `.env` בתיקיית הפרויקט. הקובץ מוחרג ב-`.gitignore` ולא נכנס להגשה, ובהגשה יש רק את `.example.env` בלי מפתח. אפשר לבחור מודל אחר במשתנה `GEMINI_MODEL`. ברירת המחדל היא `gemini-3.5-flash-lite`. נשלח למודל רק הטקסט שהמשתמש הקליד, בלי מידע אישי.
+The key is kept in a `.env` file in the project folder. The file is listed in `.gitignore`; the repository holds only `.example.env`, with no key. A different model can be chosen with the `GEMINI_MODEL` variable. The default is `gemini-3.5-flash-lite`. Only the text the user typed is sent to the model, with no personal information.
 
-קריאה אמיתית למודל לוקחת זמן, ולכן זמני ההמתנה מדורגים. השרת מחכה ל-Gemini עד 25 שניות, הפרוקסי מחכה לשרת עד 30, והלקוח מחכה עד 35. כך השגיאה מגיעה תמיד מהרכיב הקרוב ביותר לבעיה, ולא מהלקוח שפשוט נמאס לו לחכות.
+A real model call takes time, so the timeouts are staggered. The server waits for Gemini up to 25 seconds, the proxy waits for the server up to 30, and the client waits up to 35. That way the error always comes from the component closest to the problem, and not from a client that simply got tired of waiting.
 
-## 7. מחזור חיים של חיבור
+## 7. Connection lifecycle
 
-### 7.1 חיבור מתמשך
+### 7.1 Persistent connection
 
-אחרי כל תשובה השרת לא סוגר את החיבור. הוא חוזר לחכות להודעה הבאה מאותו לקוח, עד שהלקוח מתנתק. הלקוח במצב אינטראקטיבי (בלי `--mode`) פותח חיבור אחד ושולח עליו את כל הבקשות מהתפריט. במצב חד פעמי (`--mode calc` או `--mode gpt`) הוא פותח חיבור, שולח בקשה אחת וסוגר.
+The server does not close the connection after a response. It goes back to waiting for the next message from the same client, until the client disconnects. In interactive mode (no `--mode`) the client opens one connection and sends every request from the menu over it. In one-shot mode (`--mode calc` or `--mode gpt`) it opens a connection, sends one request and closes.
 
-השרת והפרוקסי מטפלים בכל לקוח ב-thread נפרד, כך שכמה לקוחות יכולים לעבוד במקביל. המטמון משותף לכולם ומוגן בנעילה.
+The server and the proxy handle each client in a separate thread, so several clients can work at the same time. The cache is shared by all of them and protected by a lock.
 
-### 7.2 סיום חיבור
+### 7.2 Closing a connection
 
-הלקוח מסיים ב-`shutdown(SHUT_RDWR)` ואחריו `close`. ב-Wireshark רואים חבילת `FIN` מהלקוח. בשרת `recv` מחזיר `b""`, הלולאה של הלקוח הזה נגמרת, והשרת סוגר את הצד שלו. הלקוח מחכה לתשובה עד 35 שניות (סעיף 6). אם היא לא מגיעה, הוא מציג שגיאה מקומית, סוגר את החיבור ומסיים. אסור להמשיך על אותו חיבור: התשובה המאוחרת עלולה להגיע בכל זאת, והלקוח היה קורא אותה כתשובה לבקשה הבאה. אותו דבר קורה אחרי שגיאת רשת.
+The client finishes with `shutdown(SHUT_RDWR)` followed by `close`. In Wireshark this shows up as a `FIN` packet from the client. On the server `recv` returns `b""`, the loop for that client ends, and the server closes its side. The client waits for a response up to 35 seconds (section 6). If none arrives, it shows a local error, closes the connection and exits. It must not continue on the same connection: the late response might still arrive, and the client would read it as the response to its next request. The same happens after a network error.
 
-### 7.3 התנהגות בשגיאה
+### 7.3 Behavior on errors
 
-שגיאה בבקשה אחת לא סוגרת את החיבור. על JSON לא תקין, `mode` לא מוכר או ביטוי לא חוקי, השרת עונה בתשובת שגיאה וממשיך לחכות לבקשה הבאה. ההחלטה נובעת מהמסגור: אחרי `\n` הזרם חוזר למצב תקין, כך שהודעה פגומה אחת לא משבשת את הבאות. החיבור נסגר רק כשהלקוח סוגר אותו, כשיש שגיאת socket, או כשהודעה ארוכה מדי (סעיף 2.6).
+An error in one request does not close the connection. On malformed JSON, an unknown `mode` or an invalid expression, the server sends an error response and goes on waiting for the next request. This follows from the framing: after a `\n` the stream is back in a clean state, so one bad message does not corrupt the following ones. The connection is closed only when the client closes it, on a socket error, or when a message is too long (section 2.6).
 
-## 8. הפרוקסי והמטמון
+## 8. The proxy and the cache
 
-### 8.1 מפתח המטמון
+### 8.1 The cache key
 
-המפתח הוא `mode` ו-`data` בלבד, מסודרים כ-JSON עם `sort_keys=True`:
+The key is `mode` and `data` only, serialized as JSON with `sort_keys=True`:
 
 ```
 {"data":{"expr":"sqrt(16)"},"mode":"calc"}
 ```
 
-- **`sort_keys`:** סדר המפתחות באובייקט JSON לא משנה, ולכן `{"mode": ..., "data": ...}` ו-`{"data": ..., "mode": ...}` הם אותה בקשה ואותו מפתח.
-- **`options` לא במפתח:** `options.cache` קובע רק אם מותר להשתמש במטמון, הוא לא משנה את התשובה. אם היה נכנס למפתח, אותה בקשה עם ובלי `options` הייתה נשמרת פעמיים.
-- **בלי נרמול רווחים:** `"1+2"` ו-`"1 + 2"` הם מפתחות שונים. הסרת רווחים לא בטוחה באופן כללי: `"1 2"` הוא שגיאת תחביר, אבל `"12"` הוא מספר. המחיר של ההחלטה הוא לכל היותר פנייה נוספת אחת לשרת.
+- **`sort_keys`:** the order of keys in a JSON object does not matter, so `{"mode": ..., "data": ...}` and `{"data": ..., "mode": ...}` are the same request and the same key.
+- **`options` is not in the key:** `options.cache` only decides whether the cache may be used; it does not change the answer. If it were part of the key, the same request with and without `options` would be stored twice.
+- **No whitespace normalization:** `"1+2"` and `"1 + 2"` are different keys. Removing spaces is not safe in general: `"1 2"` is a syntax error, but `"12"` is a number. The cost of this decision is at most one extra request to the server.
 
-לשרת יש מטמון LRU משלו, נפרד מזה של הפרוקסי. המפתח שם הוא הבקשה כולה, כולל `options`.
+The server has an LRU cache of its own, separate from the proxy's. Its key is the whole request, including `options`.
 
-### 8.2 המשמעות של `options.cache = false`
+### 8.2 What `options.cache = false` means
 
-גם לא לקרוא מהמטמון וגם לא לשמור בו. הבקשה עוברת תמיד לשרת, והתשובה חוזרת ללקוח בלי להיכנס למטמון. כך הלקוח יכול לבקש תשובה טרייה בלי להשפיע על בקשות אחרות.
+Neither read from the cache nor write to it. The request always goes to the server, and the response goes back to the client without entering the cache. This lets a client ask for a fresh answer without affecting other requests.
 
-### 8.3 מדיניות פינוי
+### 8.3 Eviction policy
 
-LRU (Least Recently Used). המטמון בנוי על `OrderedDict`, ששומר את המפתחות לפי סדר השימוש. כל פגיעה מזיזה את המפתח לסוף, וכל שמירה מוסיפה אותו בסוף. כשהמטמון מעל הקיבולת, נמחק המפתח הראשון, זה שלא השתמשו בו הכי הרבה זמן. שתי הפעולות לוקחות זמן קבוע. הגודל נקבע ב-`--cache-size` (ברירת מחדל 64 בפרוקסי, 128 בשרת).
+LRU (Least Recently Used). The cache is built on `OrderedDict`, which keeps keys in order of use. Every hit moves the key to the end, and every store adds it at the end. When the cache is over capacity, the first key is removed: the one that has gone unused the longest. Both operations take constant time. The size is set with `--cache-size` (default 64 in the proxy, 128 in the server).
 
-בחרנו LRU כי בקשה שחזרה לאחרונה צפויה לחזור שוב, והמימוש לא דורש מעקב נוסף מעבר לסדר המפתחות. הערכים נשמרים ומוחזרים כעותק, כך שעריכת תשובה לפני שליחתה ללקוח לא משנה את מה ששמור.
+We chose LRU because a request that came back recently is likely to come back again, and the implementation needs no tracking beyond the order of the keys. Values are stored and returned as copies, so editing a response before sending it to the client does not change what is stored.
 
-### 8.4 Cache Hit
+### 8.4 Cache hit
 
-הפרוקסי עונה ללקוח בעצמו מתוך המטמון, והשרת לא מקבל שום פנייה. בתשובה `from_cache` הוא `true` ו-`served_by` הוא `proxy`, ו-`took_ms` הוא הזמן שלקח לפרוקסי:
+The proxy answers the client itself from the cache, and the server receives nothing. In the response `from_cache` is `true`, `served_by` is `proxy`, and `took_ms` is the time the proxy took:
 
 ```json
 {"ok": true, "result": 4.0, "meta": {"from_cache": true, "took_ms": 0, "served_by": "proxy"}}
 ```
 
-ב-Wireshark רואים בקשה ותשובה על חיבור הלקוח (פורט 5554), ובאותו רגע אין אף חבילה על חיבור הפרוקסי לשרת (פורט 5555).
+In Wireshark there is a request and a response on the client connection (port 5554), and at that moment not a single packet on the proxy-to-server connection (port 5555).
 
-### 8.5 Cache Miss
+### 8.5 Cache miss
 
-הפרוקסי מעביר את הבקשה לשרת כמו שהיא, מקבל תשובה, שומר אותה במטמון ושולח אותה ללקוח עם `served_by: "server"`. נשמרות רק תשובות `ok: true`. שגיאות לא נשמרות, כי ייתכן שהשרת יתוקן או שהבעיה זמנית, וחישוב שגיאה מחדש זול ממילא.
+The proxy forwards the request to the server unchanged, gets the response, stores it in the cache and sends it to the client with `served_by: "server"`. Only `ok: true` responses are stored. Errors are not, because the server may be fixed or the problem may be temporary, and computing an error again is cheap anyway.
 
 ```json
 {"ok": true, "result": 4.0, "meta": {"from_cache": false, "took_ms": 0, "served_by": "server"}}
 ```
 
-### 8.6 Cache Miss כשהשרת לא זמין
+### 8.6 Cache miss while the server is down
 
-הלקוח מקבל תשובת שגיאה מסודרת מהפרוקסי, והחיבור שלו נשאר פתוח. בקשות שכבר במטמון ממשיכות לחזור כרגיל.
+The client gets a clean error response from the proxy, and its connection stays open. Requests that are already cached keep coming back as usual.
 
 ```json
 {"ok": false, "error": "Server unavailable: [WinError 10061] No connection could be made because the target machine actively refused it", "meta": {"served_by": "proxy"}}
 ```
 
-### 8.7 החיבור בין הפרוקסי לשרת
+### 8.7 The connection between the proxy and the server
 
-לכל לקוח יש חיבור קבוע אחד מהפרוקסי לשרת. הוא נפתח ב-Cache Miss הראשון של הלקוח ונסגר כשהלקוח מתנתק. בחרנו בזה כי חיבור חדש לכל בקשה עולה ב-3-way handshake ובסגירת FIN על כל Miss, וקל לראות את ההבדל ב-Wireshark. כך כל ה-Miss של לקוח אחד עוברים על stream אחד, כמו בצד של הלקוח.
+Each client gets one persistent connection from the proxy to the server. It is opened on the client's first cache miss and closed when the client disconnects. We chose this because a new connection per request costs a 3-way handshake and a FIN teardown on every miss, and the difference is easy to see in Wireshark. This way all the misses of one client travel over a single stream, just like on the client side.
 
-אם השרת הופעל מחדש, החיבור הישן מת, והשליחה או הקריאה הראשונה עליו נכשלת. במקרה כזה הפרוקסי פותח חיבור חדש פעם אחת ושולח שוב. שליחה חוזרת בטוחה כי בקשות `calc` ו-`gpt` לא משנות מצב בשרת. אם גם החיבור החדש נכשל, השרת באמת למטה, והלקוח מקבל את השגיאה מסעיף 8.6. הפרוקסי מחכה לתשובה מהשרת עד 30 שניות, כי קריאה אמיתית ל-GPT יכולה לקחת זמן.
+If the server was restarted, the old connection is dead, and the first send or receive on it fails. In that case the proxy opens a new connection once and sends again. Resending is safe because `calc` and `gpt` requests do not change any state on the server. If the new connection fails too, the server really is down, and the client gets the error from section 8.6. The proxy waits for the server's response up to 30 seconds, since a real GPT call can take a while.
 
-הפרוקסי עונה בעצמו על JSON לא תקין ועל JSON שאינו אובייקט, ולא מעביר אותם לשרת. אין טעם לבזבז פנייה על הודעה שאין לה מפתח מטמון.
+The proxy itself answers malformed JSON and JSON that is not an object, and does not forward them to the server. There is no point spending a request on a message that has no cache key.
 
-## 9. שדות שהוספנו
+## 9. Added fields
 
-| שדה | איפה | למה הוא נחוץ |
-|-----|------|--------------|
-| `meta.served_by` | כל תשובה שעוברת דרך הפרוקסי, כולל שגיאות | מראה מי ענה בפועל: `proxy` (מהמטמון, או שגיאה שהפרוקסי יצר) או `server`. בלעדיו אי אפשר להבחין בין פגיעה במטמון של הפרוקסי לפגיעה במטמון של השרת, כי בשתיהן `from_cache` הוא `true`. זה גם מקל לזהות Cache Hit בתוך הבתים ב-Wireshark |
+| Field | Where | Why it is needed |
+|-------|-------|------------------|
+| `meta.served_by` | Every response that goes through the proxy, errors included | Shows who actually answered: `proxy` (from the cache, or an error the proxy produced) or `server`. Without it a hit in the proxy cache cannot be told apart from a hit in the server cache, since `from_cache` is `true` in both. It also makes a cache hit easy to spot in the bytes in Wireshark |
 
-## 10. דוגמת שיחה מלאה
+## 10. A full conversation
 
-לקוח אחד, חיבור אחד דרך הפרוקסי. הפלט נלקח מהרצה אמיתית (`C` הוא הלקוח, `P` הוא הפרוקסי). בקשה זהה פעמיים, בקשות שונות, בקשות שנכשלות, ולבסוף JSON לא תקין:
+One client, one connection through the proxy. The output comes from a real run (`C` is the client, `P` is the proxy): the same request twice, different requests, failing requests, and finally malformed JSON. The GPT prompt is in Hebrew on purpose, to show non-ASCII text going through as UTF-8:
 
 ```
 C -> P: {"mode": "calc", "data": {"expr": "sqrt(16)"}, "options": {"cache": true}}
@@ -316,4 +316,4 @@ C -> P: {oops
 P -> C: {"ok": false, "error": "Malformed JSON: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)", "meta": {"served_by": "proxy"}}
 ```
 
-הבקשה השנייה לא הגיעה לשרת. בלוג של הפרוקסי היא מופיעה כ-`HIT`, וכל השאר כ-`MISS`. ה-JSON הפגום נענה בידי הפרוקסי עצמו. החיבור נשאר פתוח לאורך כל השיחה, גם אחרי השגיאות.
+The second request never reached the server. In the proxy log it shows up as `HIT`, and all the others as `MISS`. The malformed JSON was answered by the proxy itself. The connection stayed open throughout, even after the errors.

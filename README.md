@@ -1,86 +1,100 @@
-# מטלה 2: מעבדת שכבת האפליקציה (Python 3.10 ומעלה)
+# app-layer-lab
 
-מערכת לקוח, פרוקסי ושרת מעל TCP, עם פרוטוקול JSON משלנו בשכבת האפליקציה. השרת מחשב ביטויים (`calc`) ועונה על שאלות למודל שפה (`gpt`). הפרוקסי יושב בין הלקוח לשרת ושומר מטמון LRU של תשובות. הפרוטוקול המלא, כולל כל ההחלטות שקיבלנו, מתועד ב-[protocol.md](protocol.md).
+A client, a caching proxy and a server that talk over TCP using a small JSON protocol of their own. The server evaluates expressions (`calc`) and answers language-model prompts (`gpt`). The proxy sits between the client and the server and keeps an LRU cache of answers. The full protocol, with the reasoning behind each decision, is in [protocol.md](protocol.md).
 
-## התקנה
+Requires Python 3.10 or newer.
+
+## Installation
 
 ```bash
 pip install -r requirements.txt
 ```
 
-המערכת רצה גם בלי ההתקנה. השרת והלקוח משתמשים רק בספרייה הסטנדרטית, ורכיב ה-GPT עונה ב-Stub כשאין מפתח.
+The system also runs without it. The server and the client use only the standard library, and the GPT component answers with a stub when there is no API key.
 
-## הרצה
+## Running
 
-כל רכיב רץ בטרמינל משלו.
+Each component runs in its own terminal.
 
-**שרת בלבד:**
+**Server only:**
 
 ```bash
-# טרמינל 1
+# terminal 1
 python server.py --host 127.0.0.1 --port 5555 --cache-size 128
 
-# טרמינל 2: בקשה אחת וסיום
+# terminal 2: one request and exit
 python client.py --host 127.0.0.1 --port 5555 --mode calc --expr "1+2*3"
 python client.py --host 127.0.0.1 --port 5555 --mode calc --expr "1 < 2 and not (3 > 4)"
-python client.py --host 127.0.0.1 --port 5555 --mode gpt --prompt "תספור עד 10"
+python client.py --host 127.0.0.1 --port 5555 --mode gpt --prompt "Count to 10"
 
-# או מצב אינטראקטיבי: תפריט, הרבה בקשות על חיבור אחד
+# or interactive mode: a menu, many requests over one connection
 python client.py --host 127.0.0.1 --port 5555
 ```
 
-**עם פרוקסי:** הלקוח משנה רק את הפורט.
+**With the proxy:** the client only changes the port.
 
 ```bash
-# טרמינל 3
+# terminal 3
 python proxy.py --listen-port 5554 --server-port 5555 --cache-size 64
 
 python client.py --host 127.0.0.1 --port 5554 --mode calc --expr "sqrt(16)"
 python client.py --host 127.0.0.1 --port 5554
 ```
 
-את השרת ואת הפרוקסי עוצרים עם Ctrl+C בחלון שלהם. כך גם מכבים את השרת בתרחיש 3.
+Stop the server or the proxy with Ctrl+C in its own window (this works on Windows too). Stopping the server while the proxy keeps running shows the proxy answering cached requests on its own.
 
-## אפשרויות שורת הפקודה
+## Command-line options
 
-| רכיב | אפשרות | ברירת מחדל | משמעות |
-|------|--------|------------|--------|
-| שרת | `--host`, `--port` | `127.0.0.1`, `5555` | הכתובת שהשרת מאזין לה |
-| שרת | `--cache-size` | `128` | גודל המטמון של השרת |
-| פרוקסי | `--listen-host`, `--listen-port` | `127.0.0.1`, `5554` | הכתובת שהפרוקסי מאזין לה |
-| פרוקסי | `--server-host`, `--server-port` | `127.0.0.1`, `5555` | הכתובת של השרת |
-| פרוקסי | `--cache-size` | `64` | גודל המטמון של הפרוקסי |
-| לקוח | `--host`, `--port` | `127.0.0.1`, `5555` | שרת או פרוקסי |
-| לקוח | `--mode` | אין | `calc` או `gpt` לבקשה אחת. בלי האפשרות הזו נפתח התפריט |
-| לקוח | `--expr`, `--prompt` | אין | הביטוי או הפרומפט, לפי `--mode` |
-| לקוח | `--no-cache` | כבוי | שולח `options.cache = false` |
+| Component | Option | Default | Meaning |
+|-----------|--------|---------|---------|
+| server | `--host`, `--port` | `127.0.0.1`, `5555` | Address the server listens on |
+| server | `--cache-size` | `128` | Size of the server cache |
+| proxy | `--listen-host`, `--listen-port` | `127.0.0.1`, `5554` | Address the proxy listens on |
+| proxy | `--server-host`, `--server-port` | `127.0.0.1`, `5555` | Address of the server |
+| proxy | `--cache-size` | `64` | Size of the proxy cache |
+| client | `--host`, `--port` | `127.0.0.1`, `5555` | Server or proxy |
+| client | `--mode` | none | `calc` or `gpt` for a single request. Without it the menu opens |
+| client | `--expr`, `--prompt` | none | The expression or the prompt, depending on `--mode` |
+| client | `--no-cache` | off | Sends `options.cache = false` |
 
-## מה רואים בפלט
+## Reading the output
 
-כשעוברים דרך הפרוקסי, בכל תשובה יש `meta.served_by`. הערך `proxy` אומר שהתשובה חזרה מהמטמון של הפרוקסי והשרת לא קיבל פנייה. הערך `server` אומר שהבקשה עברה לשרת. הפרוקסי מדפיס `HIT` או `MISS` לכל בקשה, יחד עם מוני הפגיעות והחטאות.
+When going through the proxy, every response carries `meta.served_by`. The value `proxy` means the answer came from the proxy cache and the server was not contacted. The value `server` means the request went on to the server. The proxy prints `HIT` or `MISS` for every request, together with the hit and miss counters.
 
-## בדיקות
+## Project layout
+
+| File | Role |
+|------|------|
+| `server.py` | Safe expression evaluator (`ast`, never `eval`), Gemini client, server cache, one thread per client |
+| `proxy.py` | LRU cache, one persistent connection to the server per client, clean errors when the server is down |
+| `client.py` | One-shot and interactive modes over a single connection |
+| `framing.py` | Message framing (`send_json`, `recv_line`) shared by all three programs, with a 1 MB message limit |
+| `tests/` | pytest suite. The proxy tests run against a fake server that counts the requests reaching it |
+
+## Tests
 
 ```bash
 python -m pytest tests/
 ```
 
-הבדיקות מכסות גם את תרחיש 3 (כיבוי השרת) מול שרת מדומה. את ההקלטות ב-Wireshark עדיין צריך לעשות ידנית מול השרת האמיתי.
+The tests also cover the server going down behind the proxy, using a fake server that can be shut down on demand. They never call Gemini, even when a key is set.
 
-## הקלטה ב-Wireshark
+## Capturing with Wireshark
 
-ב-Windows בוחרים את הממשק `Adapter for loopback traffic capture`. פילטרים שימושיים:
+On Windows, pick the `Adapter for loopback traffic capture` interface. Useful filters:
 
-- `tcp.port == 5555`: התעבורה מול השרת.
-- `tcp.port == 5554`: התעבורה בין הלקוח לפרוקסי.
-- `tcp.len > 0`: רק חבילות שיש בהן נתונים.
+- `tcp.port == 5555`: traffic to and from the server.
+- `tcp.port == 5554`: traffic between the client and the proxy.
+- `tcp.len > 0`: only packets that carry data.
 
-## חיבור ל-Gemini
+Every message ends with the byte `0a` (`\n`), so the end of each message is easy to spot in the packet bytes.
 
-רכיב ה-GPT בשרת עונה בעזרת Gemini כשיש מפתח, וב-Stub כשאין.
+## Connecting to Gemini
 
-1. מעתיקים את `.example.env` לקובץ בשם `.env` באותה תיקייה של `server.py`.
-2. מדביקים את המפתח אחרי `GEMINI_API_KEY=`, בלי מירכאות ובלי רווחים.
-3. מפעילים את השרת מחדש. השרת קורא את `.env` רק כשהוא עולה.
+The GPT component answers with Gemini when there is a key, and with a stub when there is not.
 
-אין להכניס מפתחות לקוד, ל-git או להגשה. הקובץ `.env` מוחרג ב-`.gitignore`, ובהגשה נכלל רק `.example.env`. הבדיקות לא פונות ל-Gemini גם כשיש מפתח, כי `tests/conftest.py` מנטרל אותו.
+1. Copy `.example.env` to a file named `.env` in the same folder as `server.py`.
+2. Paste the key after `GEMINI_API_KEY=`, with no quotes and no spaces.
+3. Restart the server. It reads `.env` only at startup.
+
+Never put keys in the code or in git. `.env` is listed in `.gitignore`. The tests do not call Gemini even when a key is present, because `tests/conftest.py` disables it.

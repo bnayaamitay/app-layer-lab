@@ -1,6 +1,6 @@
 # server.py
 """
-EX2 - Application-layer lab: JSON-over-TCP server
+JSON-over-TCP server: calculator and language-model answers
 
 Run:
     python server.py --host 127.0.0.1 --port 5555 --cache-size 128
@@ -11,23 +11,19 @@ JSON response. Two kinds of requests are supported: mode="calc" (evaluate a
 math or logic expression) and mode="gpt" (ask a language model). The full
 message format is described in protocol.md.
 
-What is GIVEN (came ready in the skeleton):
+Main parts:
     LRUCache        - small LRU cache based on OrderedDict (server-side cache).
-    safe_eval_expr  - safe ARITHMETIC evaluation using the `ast` module. No eval()!
-    call_gpt        - stub that answers without any API key.
+    safe_eval_expr  - safe evaluation with the `ast` module, never eval():
+                      arithmetic, comparisons (< <= == != > >=), and / or / not,
+                      booleans as JSON true/false, ints stay ints, size limits.
+    call_gpt        - answers from Google Gemini, or a stub when there is no key.
+                      The key lives in .env and is never committed.
     handle_request  - checks a parsed request and sends it to calc / gpt.
-    send_json       - turns a response into JSON and writes it to the socket
-                      (now in framing.py, shared with the client and the proxy).
-    serve           - accept loop, one thread per client connection.
-
-What YOU must complete (all done):
-    DONE 1  recv_line()      framing: read ONE complete message from the byte stream
-                             (in framing.py, shared with the client and the proxy).
-    DONE 2  handle_client()  persistent connection + error handling.
-    DONE 3  _eval_node()     comparisons (< <= == != > >=) and and / or / not.
-    DONE 4  safe_eval_expr() booleans as JSON true/false, ints stay ints, size limits.
-    DONE 5  call_gpt()       real answers from Google Gemini. The key is in .env,
-                             NEVER in git or in the ZIP.
+    handle_client   - persistent connection: many requests, one thread per client,
+                      a bad request gets an error and the connection stays open.
+    serve           - accept loop; Ctrl+C stops it, also on Windows.
+Framing (send_json / recv_line) is in framing.py, shared with the client and
+the proxy.
 
 Enabling real GPT calls:
     1. pip install -r requirements.txt
@@ -360,7 +356,7 @@ def safe_eval_expr(expr: str):
 # ======================================================================
 # GPT component (Google Gemini, with a stub when there is no key)
 # ======================================================================
-# The key lives in .env next to this file (ignored by git, never in the ZIP).
+# The key lives in .env next to this file (ignored by git, never committed).
 # python-dotenv is optional: without it the server still runs on the stub.
 try:
     from dotenv import load_dotenv
@@ -680,14 +676,14 @@ def serve(host: str, port: int, cache_size: int) -> None:
                 conn.settimeout(None)  # the client socket itself stays blocking
                 threading.Thread(target=handle_client, args=(conn, addr, cache), daemon=True).start()
         except KeyboardInterrupt:
-            # Scenario 3 in the assignment shuts the server down while the
-            # proxy keeps running: Ctrl+C in the server's window.
+            # Ctrl+C in the server's window. A proxy in front of it keeps
+            # answering cached requests after the server is gone.
             print("\n[server] shutting down")
 
 
 def main() -> None:
     """Read the command-line arguments and start the server."""
-    parser = argparse.ArgumentParser(description="EX2 JSON-over-TCP server (calc / gpt)")
+    parser = argparse.ArgumentParser(description="JSON-over-TCP server (calc / gpt)")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=5555)
     parser.add_argument("--cache-size", type=int, default=128)
